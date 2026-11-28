@@ -554,6 +554,13 @@ function createWindow() {
     mainWindow.on('closed', () => { mainWindow = null; });
 }
 
+// Prečice menija (odluka Eldina 28.11.2026, aiERP „Ljuska v1" paket 1A): desktop učitava CIJELI aiERP, a web strana u ovom prozoru ima
+// tabove otvorenih dokumenata s prečicama Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+W, Ctrl+Shift+T i Ctrl+1…9 (stranica ih sama hvata — prozor
+// nema traku pregledača, pa tipke stižu do nje). Zato meni NE smije zauzeti tipke koje ERP koristi:
+//   • F12 (bio DevTools) → Ctrl+Shift+I;   • F11 (uloga „togglefullscreen") → „Puni ekran" bez prečice;   • F5 ostaje „Osvježi";
+//   • nema stavke s ulogom „close" ni prečice Ctrl+W — prozor se na Ctrl+W NE zatvara (zatvara se tab u ERP-u);
+//   • uvećanje ostaje Ctrl+0 / Ctrl+plus / Ctrl+minus (ne sudara se s Ctrl+1…9).
+// test/meni-precice.test.js čuva ovo.
 function buildMenu() {
     const isMac = process.platform === 'darwin';
     const template = [
@@ -567,7 +574,7 @@ function buildMenu() {
             }},
             { label: 'Probne verzije (beta)', type: 'checkbox', checked: kanalAzuriranja() === azuriranjeLib.KANALI.BETA, click: (stavka) => promijeniKanal(stavka) },
             { type: 'separator' },
-            { label: 'DevTools', accelerator: 'F12', click: () => { if (mainWindow) mainWindow.webContents.toggleDevTools(); } },
+            { label: 'DevTools', accelerator: 'CmdOrCtrl+Shift+I', click: () => { if (mainWindow) mainWindow.webContents.toggleDevTools(); } },
             { type: 'separator' },
             { label: 'Info o serveru', click: () => {
                 const url = trenutniServer();
@@ -597,7 +604,8 @@ function buildMenu() {
             { role: 'zoomIn', label: 'Povecaj' },
             { role: 'zoomOut', label: 'Smanji' },
             { type: 'separator' },
-            { role: 'togglefullscreen', label: 'Puni ekran' }
+            // bez uloge „togglefullscreen": uloga nosi F11, a F-tipke pripadaju ERP-u
+            { label: 'Puni ekran', click: () => { if (mainWindow) mainWindow.setFullScreen(!mainWindow.isFullScreen()); } }
         ]}
     ];
     return Menu.buildFromTemplate(template);

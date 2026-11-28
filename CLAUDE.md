@@ -171,7 +171,7 @@ Lokalna provjera pakovanja: `node scripts/izgradi.js --win --dir -c.npmRebuild=f
 - ❌ Obrisan `server/` folder
 - ✅ Dodan auto-migration localhost → cloud IP
 - ✅ Renamed UI: "Glavni racunar (STUP)" → "Spoji se na cloud server"
-- ✅ DevTools sad samo u dev modu (F12 ili `--dev` flag), ne auto-otvara
+- ✅ DevTools sad samo u dev modu (Ctrl+Shift+I ili `--dev` flag), ne auto-otvara — F12 i F11 su od 28.11.2026 slobodni za ERP (meni ih ne zauzima; test/meni-precice.test.js)
 - ✅ Menu "Info o serveru" pokazuje cloud info
 
 ## Trenutni TO-DO / pending

@@ -297,6 +297,15 @@ AKO NESTO NE RADI:
 Ctrl+Shift+D  →  Debug konzola (prikaz gresaka)
 F5            →  Osvjezi (Windows)
 Cmd+R         →  Osvjezi (Mac)
+Ctrl+Shift+I  →  Alati za razvoj (DevTools)
+
+Tabovi otvorenih dokumenata (aiERP):
+Ctrl+Tab / Ctrl+Shift+Tab  →  Sljedeci / prethodni tab
+Ctrl+W                     →  Zatvori tab (prozor aplikacije ostaje otvoren)
+Ctrl+Shift+T               →  Vrati zatvoreni tab
+Ctrl+1 ... Ctrl+9          →  Tab 1 do 9
+(Rade i Alt+PageDown / Alt+PageUp, Alt+W, Alt+Shift+T, Alt+1...9, kao u pregledniku.)
+Puni ekran je u meniju Prikaz (bez precice).
 
 ================================================================
   STT d.o.o. Sarajevo | Hifzi Bjelavca 34 | www.stt.ba
