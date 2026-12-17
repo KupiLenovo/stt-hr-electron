@@ -202,7 +202,7 @@ test('IZD.7 tag mora biti v<verzija>; beta samo kao X.Y.Z-beta.N', () => {
     assert.equal(provjeriTag('v4.8.0-alpha.1', '4.8.0-alpha.1').ok, false);
     assert.equal(provjeriTag('v4.8', '4.8').ok, false);
     assert.equal(provjeriTag(`v${PKG.version}`, PKG.version).ok, true, 'trenutna verzija iz package.json je ispravna');
-    assert.equal(PKG.version, '4.8.0-beta.3');
+    assert.equal(PKG.version, '4.8.0-beta.4');
 });
 
 test('IZD.8 beta kanal: beta.yml / beta-mac.yml prave se iz latest*.yml (electron-builder ih za GitHub ne pravi)', () => {

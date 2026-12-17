@@ -88,6 +88,21 @@ Aplikacija -> Probne verzije (beta).
   voditelj upiše broj sa trake uređaja.
 
 ================================================================
+  VERZIJA 4.8.0 — FISKALNI UREĐAJ NA DRUGOM RAČUNARU
+================================================================
+
+- U radnji je fiskalni uređaj obično spojen na sam računar kase:
+  ništa se ne podešava (zadano 127.0.0.1, port 8085).
+- Kad više računara štampa preko mreže na jedan računar spojen na
+  uređaj (npr. veleprodaja): u aiERP-u otvori Maloprodaja ->
+  Podešavanja -> Test fiskalnog uređaja, upiši adresu tog računara
+  (ime, npr. DESKTOP-KASA, ili IP, npr. 192.168.0.15) i port 8085,
+  pa "Sačuvaj na ovom računaru" i "Test veze". Na ovom računaru tada
+  NE treba (i ne smije biti pokrenut) Tring Fiscal Server.
+- Dozvoljene su samo adrese u lokalnoj mreži, nikad javna adresa.
+  Računaru s uređajem dodijeli stalnu IP adresu na ruteru.
+
+================================================================
   AKO NEŠTO NE RADI
 ================================================================
 
