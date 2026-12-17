@@ -4,7 +4,7 @@
 
 Desktop aplikacija **Vault aiERP** — proizvod koji se prodaje i iznajmljuje firmama; **STT d.o.o. Sarajevo je firma 0** (Eldin 10.09.2026: „exe mi je potreban jer ćemo prodavati i iznajmljivati software"). Tanak omotač: UI se učitava sa servera firme, a desktop dodaje fiskalni printer (Tring, IPC), offline kasu (`lib/pos-kes.js`, ugrađeni `node:sqlite`) i auto-update.
 
-**Verzija:** 4.8.0-beta.3 — probno izdanje: popravljen postupak izdanja (JEDAN nacrt po tagu sa svim fajlovima obje platforme, provjera spiska prije objave, beta*.yml za beta kanal; 25.11.2026). Prije: 4.8.0-beta.2 — Electron 45 (umjesto 28, van podrške), baza kase na ugrađenom `node:sqlite` umjesto better-sqlite3 (izdanje nepotpuno: Mac fajlovi ostali u drugom nacrtu); 4.8.0-beta.1 — probno izdanje PLT-22/PLT-39 (bez admin prava, ažuriranje uz potvrdu, izdanje kroz nacrt i odobrenje; Eldin 24.11.2026); 4.7.0 (brend Vault aiERP — znak „Dvije trake", natpis VAULT; R73, odluka Eldina 06.11.2026). 4.6.0 nije izdata kao tag — njene izmjene idu u 4.7.0
+**Verzija:** 4.8.0-beta.4 — probno izdanje: adresa i port Tring Fiscal Servera kao postavka računara (ekran Test fiskalnog uređaja u aiERP-u; računari kolega štampaju preko mreže na jedan računar spojen na fiskalni uređaj — veleprodaja, Eldin 17.12.2026), ime računara u mreži ide na lokalnu IPv4 adresu. Prije: 4.8.0-beta.3 — popravljen postupak izdanja (JEDAN nacrt po tagu sa svim fajlovima obje platforme, provjera spiska prije objave, beta*.yml za beta kanal; 25.11.2026). Prije: 4.8.0-beta.2 — Electron 45 (umjesto 28, van podrške), baza kase na ugrađenom `node:sqlite` umjesto better-sqlite3 (izdanje nepotpuno: Mac fajlovi ostali u drugom nacrtu); 4.8.0-beta.1 — probno izdanje PLT-22/PLT-39 (bez admin prava, ažuriranje uz potvrdu, izdanje kroz nacrt i odobrenje; Eldin 24.11.2026); 4.7.0 (brend Vault aiERP — znak „Dvije trake", natpis VAULT; R73, odluka Eldina 06.11.2026). 4.6.0 nije izdata kao tag — njene izmjene idu u 4.7.0
 
 ## Server firme (v4.2.0) — adresa NIJE zakucana
 
@@ -26,7 +26,8 @@ stt-hr-electron/
 │                         #   SANDBOX: require samo 'electron' — podatke s diska daje main (lib/preload-podaci.js, sendSync)
 ├── povezivanje.html      # ekran „Poveži aplikaciju sa svojom firmom" (v4.2.0) — MORA biti u build.files
 ├── offline.html          # „Nema veze sa serverom" + promjena adrese
-├── fiskalni-drajver.js   # Tring TFS na localhost:8085 (lib/fiskalni/tring.js)
+├── fiskalni-drajver.js   # Tring TFS (lib/fiskalni/tring.js); adresa iz lib/fiskalni-postavke.js (zadano 127.0.0.1:8085)
+├── lib/fiskalni-postavke.js  # adresa/port TFS-a po računaru (userData/fiskalni-uredjaj.json), nikad javna adresa (test/fiskalni-postavke.test.js)
 ├── lib/pos-kes.js        # offline kasa (userData/pos-kes.db)
 ├── lib/sqlite.js         # baza kase: tanak omotač nad ugrađenim node:sqlite s API-jem better-sqlite3 (aplikacija i testovi)
 ├── lib/kasa-offline.js   # kasa bez interneta (4.4.0): keš radnje, offline prijava PIN-om, smjena na disku, tijeloSynca
