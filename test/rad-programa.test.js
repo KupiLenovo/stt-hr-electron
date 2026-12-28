@@ -332,7 +332,7 @@ test('RAD.24 ručna prijava poslije rada bez interneta završava prijavu bez int
     assert.match(blok, /cookies\.on\('changed'/);
     assert.match(blok, /uklonjen \|\| !offlineSesija \|\| obnovaPrijave \|\| !kasaOffline\.jePunaPrijava\(kolacic, server\)/);
     assert.match(blok, /offlineSesija = kasaOffline\.ocistiSesiju\(offlineSesija\);[\s\S]*ugasiLokalnuKasu\(\);/);
-    assert.match(main, /obnovaPrijave = true;[\s\S]{0,500}finally\(\(\) => \{ obnovaPrijave = false; \}\)/);
+    assert.match(main, /obnovaPrijave = true;[\s\S]{0,700}finally\(\(\) => \{ obnovaPrijave = false; \}\)/);
     assert.match(main, /setupAutoUpdater\(\);\s*pratiPrijavu\(\);/);
 });
 test('RAD.25 ponovljen pokušaj instalacije poništi rok prethodnog; nov prozor preusmjeren vani ne ostaje prazan', () => {
@@ -340,10 +340,11 @@ test('RAD.25 ponovljen pokušaj instalacije poništi rok prethodnog; nov prozor 
     assert.match(main, /if \(!ucitano\) setImmediate\(\(\) => \{ if \(!p\.isDestroyed\(\)\) p\.close\(\); \}\);/);
 });
 test('RAD.26 baza firme vraćena na nulu: kasa to sazna iz /api/ping i skloni stare zapise; promjena firme takođe', () => {
-    assert.match(main, /url === server \+ '\/api\/ping'[\s\S]{0,80}provjeriBazuFirme\(json\)/);
-    assert.match(main, /posKes\.skloniStaruBazu\(nastala - 10 \* 60000\)/);
+    assert.match(main, /url === server \+ '\/api\/ping'[\s\S]{0,80}provjeriBazuFirme\(json, Date\.parse\(odg\.headers\.get\('date'\)/);
+    const blok = main.slice(main.indexOf('function provjeriBazuFirme('), main.indexOf('let provjeraPauzeUToku'));
+    assert.match(blok, /Date\.now\(\) - satServera[\s\S]*posKes\.skloniStaruBazu\(nastala \+ razlika - 10 \* 60000\)[\s\S]*writeFileSync/, 'sat kase koji kasni ne sklanja važeće zapise; datum baze se pamti tek poslije sklanjanja');
     assert.match(main, /if \(!istaBaza\) \{ posKes\.skloniFirmu\(dosadasnja\); posKes\.vratiFirmu\(n\.url\); \}/);
-    assert.match(main, /if \(!r \|\| !r\.drugi_racun\) return r;[\s\S]{0,300}await osvjeziPauzu\(\);[\s\S]{0,120}fiskalniMost\.naplati\(p\) : r;/);
+    assert.match(main, /if \(fiskalniMost\.drugiRacun\(p\)\) await osvjeziPauzu\(\);\s*return fiskalniMost\.naplati\(p\);/);
 });
 test('RAD.27 kolačić prijave: današnje ime sa servera i staro; token samo za novi PIN ili drugi faktor nije prijava', () => {
     const { KOLACICI_PRIJAVE, jePunaPrijava } = require('../lib/kasa-offline');
@@ -375,4 +376,29 @@ test('RAD.28 PIN koji je server odbio ne šalje se ponovo; kad se server samo ne
     s = sesija(); odg = { ok: true, status: 200, json: { ok: true, privremeni: false, uvedi_drugi_faktor: true } };
     const r = await obnoviPrijavu({ server: srv, sesija: s, dohvati });
     assert.equal(r.ok, false, 'sesija samo za uključivanje drugog faktora ne otvara kasu'); assert.equal(r.error, 'potrebna_prijava');
+});
+test('RAD.29 obnova prijave koja stigne kad je prijavljen drugi radnik ne vraća prethodnog', async () => {
+    const { obnoviPrijavu } = require('../lib/kasa-offline');
+    let vazi = true;
+    const sesija = { radnik_id: 6, pin: Buffer.from('1234') };
+    const odg = (r) => async () => { vazi = false; return r; };
+    const ok = { ok: true, status: 200, json: { ok: true, radnik: { id: 6 } } };
+    const r = await obnoviPrijavu({ server: 'https://abc.aierp.ba', sesija, vazi: () => vazi, dohvati: odg(ok) });
+    assert.equal(r.ok, false); assert.equal(r.error, 'bez_veze', 'kasa pokušava ponovo'); assert.equal(r.tudji_kolacic, true);
+    vazi = true;
+    await obnoviPrijavu({ server: 'https://abc.aierp.ba', sesija, vazi: () => vazi, dohvati: odg({ ok: false, status: 401, json: { error: 'pin_netacan' } }) });
+    assert.equal(sesija.odbijeno, undefined);
+    assert.match(main, /const sesija = offlineSesija;[\s\S]{0,120}vazi: \(\) => offlineSesija === sesija/);
+    assert.match(main, /if \(x\.tudji_kolacic\) await obrisiKolacicPrijave\(\); return x; \}\)\.finally\(\(\) => \{ obnovaPrijave = false; \}\)/, 'kolačić se briše prije nego što prijava opet znači „ručna"');
+});
+test('RAD.30 promjena adrese kad server ne javlja bazu: čovjek kaže je li ista firma; bez zapisa faktura se ne pita', () => {
+    const { pitanjeOBazi } = require('../lib/promjena-firme');
+    const A = 'https://app.aierp.ba'; const B = 'https://stt.aierp.ba';
+    const p = pitanjeOBazi({ stara: A, nova: B, naziv: 'ABC', zapisa: 3 });
+    assert.deepEqual(p.buttons, ['Odustani', 'Druga firma', 'Ista firma, nova adresa']); assert.equal(p.defaultId, 0); assert.equal(p.cancelId, 0);
+    assert.match(p.detail, /firme ABC/);
+    for (const jos of [{ zapisa: 0 }, { nova: A }, { stara: null }]) assert.equal(pitanjeOBazi({ stara: A, nova: B, zapisa: 3, ...jos }), null);
+    const blok = main.slice(main.indexOf('const zapamcena = konfiguracija().baza_od;'), main.indexOf('posKes.skloniFirmu(dosadasnja)'));
+    assert.match(blok, /zapamcena && ping\.baza_od \? zapamcena === ping\.baza_od : !!pitanje/, 'kad server javlja bazu, ne pita se');
+    assert.match(blok, /o\.response === 0\) return \{ ok: false/); assert.match(blok, /istaBaza = o\.response === 2;/);
 });

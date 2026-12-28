@@ -41,6 +41,7 @@
   var od = q.get('od') ? Number(q.get('od')) : null;
   var zadnji = q.get('do') ? Number(q.get('do')) : null;
   el('naslov').textContent = (q.get('vrsta') === 'povrat' ? 'Povrat od ' : 'Račun od ') + (q.get('iznos') || '') + (q.get('kad') ? ', poslan ' + q.get('kad') : '');
+  if (zadnji === null && od !== null) el('raspon').textContent = 'Broj je veći od ' + od + '.';
   if (zadnji !== null) el('raspon').textContent = od !== null && zadnji > od + 1 ? 'Broj je između ' + (od + 1) + ' i ' + zadnji + '.' : 'Zadnji broj na uređaju je ' + zadnji + '.';
   var izbor = function () { var r = document.querySelector('input[name=o]:checked'); return r ? r.value : null; };
   var greska = function () {

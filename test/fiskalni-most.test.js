@@ -54,21 +54,21 @@ test('MOST.1 naplati OK → red na disku fiskalizovan_lokalno s brojem PRIJE bil
 // TEST 2 — TFS ne odgovori (istek) → red 'nepoznato'; start s last_BF+1 → 'fiskalizovan_lokalno', a TFS je primio TAČNO JEDAN račun.
 test('MOST.2 istek → nepoznato; oporavak po brojaču (last_BF+1) → fiskalizovan_lokalno, tačno JEDAN /stampatifiskalniracun', async () => {
     tfs.reset();
-    tfs.odgovori(OSN, { body: osnovneXml({ bf: 41, cash: 100000 }) });   // snimak prije
-    tfs.odgovori(FISK, { delayMs: 1500, body: racunOkXml(42) });          // uređaj štampa, ali odgovor kasni > 300 ms → istek
+    tfs.odgovori(OSN, { body: osnovneXml({ bf: 42, cash: 100000 }) });   // snimak prije (42 je MOST.1: uređaj broj ne ponavlja)
+    tfs.odgovori(FISK, { delayMs: 1500, body: racunOkXml(43) });          // uređaj štampa, ali odgovor kasni > 300 ms → istek
     const uid = 'UID-TIMEOUT-2';
     const r = await most.naplati({ lokalni_uid: uid, skladiste_id: 3, smjena_id: 9, tip: 'fiskalni', stavke, placanja: gotovina(500), iznos_fening: 500 });
     assert.equal(r.ishod, 'nepoznato', 'istek/prekid → nepoznato, NIKAD ponovna štampa');
     assert.equal(posKes.redRacuna(uid).stanje, 'nepoznato');
     assert.equal(tfs.broj(FISK), 1, 'račun poslan tačno jednom');
 
-    // start: uređaj je u međuvremenu odštampao (last_BF 41 → 42, cash +5,00). Oporavak čita SAMO brojač.
-    tfs.odgovori(OSN, { body: osnovneXml({ bf: 42, cash: 100500 }) });
+    // start: uređaj je u međuvremenu odštampao (last_BF 42 → 43, cash +5,00). Oporavak čita SAMO brojač.
+    tfs.odgovori(OSN, { body: osnovneXml({ bf: 43, cash: 100500 }) });
     const rez = await most.oporaviRedove(Date.now() + 46000);   // preskoči 45 s čekanje deterministički
     assert.equal(rez.fiskalizovano, 1);
     const red = posKes.redRacuna(uid);
     assert.equal(red.stanje, 'fiskalizovan_lokalno');
-    assert.equal(red.fiskalni_broj, '42', 'broj s brojača uređaja');
+    assert.equal(red.fiskalni_broj, '43', 'broj s brojača uređaja');
     assert.equal(red.fiskalni_potvrda, 'brojac');
     assert.equal(tfs.broj(FISK), 1, 'oporavak NE štampa ponovo — i dalje tačno jedan /stampatifiskalniracun');
 });
