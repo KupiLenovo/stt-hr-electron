@@ -52,6 +52,7 @@ async function tfs({ odgodaMs = 0, jedanPoVezi = false } = {}) {
         });
     });
     await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    srv.unref();   // test koji padne prije stop() ne smije držati proces otvorenim
     const port = srv.address().port;
     return { port, zahtjevi, veze, broj: (p) => zahtjevi.filter((z) => z.path === p).length, drajver: napraviDrajver('tring', { adresa: () => ({ host: '127.0.0.1', port }) }),
         stop: () => new Promise((r) => { srv.closeAllConnections(); srv.close(r); }) };
@@ -279,6 +280,7 @@ test('VEZA.14 oporavak ne pogađa broj kad se uređaj dijeli (po brojaču ili po
             res.end(osnovneXml({ bf, cash }));
         }); });
         await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+        srv.unref();
         const drajver = napraviDrajver('tring', { adresa: () => ({ host: '127.0.0.1', port: srv.address().port }) });
         const most = napraviMost({ drajver, posKes, ...(izbor ? { dijeliSeUredjaj: () => true } : {}) });
         if (!izbor) { await most.naplati(posiljka('o-0')); bf++; cash += 500; await most.naplati(posiljka('o-1')); }   // između naša dva: račun drugog računara

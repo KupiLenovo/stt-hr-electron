@@ -86,6 +86,10 @@ Aplikacija -> Probne verzije (beta).
   odgovora — čita samo brojač uređaja, ništa ne štampa. Kad se po
   brojaču ne može odlučiti (npr. poslije su išli drugi računi),
   voditelj upiše broj sa trake uređaja.
+- Faktura ili povrat bez odgovora uređaja: klikni ponovo poslije
+  45 sekundi. Program pita je li račun odštampan. Pogledaj traku:
+  ako jeste, voditelj upiše broj s trake; ako nije, izaberi "Nije
+  odštampan" i račun ide na uređaj.
 
 ================================================================
   VERZIJA 4.8.0 — FISKALNI UREĐAJ NA DRUGOM RAČUNARU

@@ -46,8 +46,8 @@ test('RAD.3 svaka komanda koja štampa ili mijenja stanje uređaja drži program
     for (const k of ['fiskalizuj', 'reklamiraj', 'naplati', 'duplikat', 'periodicni', 'presjek', 'dnevni', 'unos-novca', 'povrat-novca']) assert.match(red(`fiskalni:${k}`), /stampaHandler\(/, k);
     for (const k of ['test', 'status', 'osnovne', 'rezim']) assert.match(red(`fiskalni:${k}`), /fiskalniHandler\(/, k);
     assert.match(main, /mainWindow\.on\('close', \(event\) => \{[\s\S]{0,300}sacekajStampu\(event\);/);
-    assert.match(main, /prijeInstalacije: async \(\) => \{[\s\S]{0,80}stampa\.zaustavi\(\);\s*await stampa\.kadZavrsi\(\);/);
-    assert.match(main, /function sacekajStampu\(event\) \{\s*stampa\.zaustavi\(\);/);
+    assert.match(main, /prijeInstalacije: async \(\) => \{[\s\S]{0,220}stampa\.zaustavi\(\);\s*pitanjeRacuna\.zatvori\(\);\s*await stampa\.kadZavrsi\(\);/);
+    assert.match(main, /function sacekajStampu\(event\) \{\s*stampa\.zaustavi\(\);\s*pitanjeRacuna\.zatvori\(\);/);
 });
 
 test('RAD.4 pad ekrana: sam učita do 3 puta u 5 minuta, poslije pita', () => {
@@ -173,7 +173,7 @@ test('RAD.10 promjena firme dok računi čekaju: pita, zadano ostaje; bez zaosta
     assert.match(main, /prethodna_adresa: dosadasnja/);
     assert.match(main, /const pitanje = pitanjeZaPromjenu\(\{ stara: dosadasnja, nova: n\.url/);
     assert.ok(main.indexOf('const pitanje = pitanjeZaPromjenu(') < main.indexOf('snimiAdresu(n.url,'), 'pitanje prije snimanja nove adrese');
-    assert.match(main, /dosadasnja !== n\.url\) \{[\s\S]{0,300}kasaOffline\.obrisiRadnike\(\)/);
+    assert.match(main, /dosadasnja !== n\.url\) \{[\s\S]{0,1000}kasaOffline\.obrisiRadnike\(\)/);
 });
 
 test('RAD.11 server se podiže (502/503/504) → isti put kao bez interneta; ostale stranice i tuđe adrese ne', () => {
@@ -312,6 +312,67 @@ test('RAD.20 zapamćen prozor nikad nije veći od ekrana na kojem se otvara', ()
 test('RAD.21 „Na ovaj fiskalni uređaj štampaju i drugi računari": izbor je u konfiguraciji računara i čita ga most', () => {
     assert.match(main, /label: 'Na ovaj fiskalni uređaj štampaju i drugi računari', type: 'checkbox', checked: uredjajSeDijeli\(\)/);
     assert.match(main, /const uredjajSeDijeli = \(\) => konfiguracija\(\)\.dijeljen_uredjaj === true;/);
-    assert.match(main, /napraviMost\(\{ drajver: fiskalni, posKes, dijeliSeUredjaj: uredjajSeDijeli \}\)/);
+    assert.match(main, /napraviMost\(\{ drajver: fiskalni, posKes, dijeliSeUredjaj: uredjajSeDijeli, pitajOdluku:/);
     assert.match(main, /dijeljen_uredjaj \? \{ dijeljen_uredjaj \} : \{\}/, 'preživi promjenu firme');
+});
+
+// Drugi pregled, 28.12.2026. Ponašanje u pravom prozoru: scripts nisu dio paketa, pa ovdje samo čuvamo da veze u main.js postoje.
+test('RAD.22 „Vrati me na unos" zaboravi otkazanu radnju; stranica koja se sama osvježi ne gasi program', () => {
+    const blok = main.slice(main.indexOf("wc.on('will-prevent-unload'"), main.indexOf('dialog.showMessageBox(p, {'));
+    assert.match(blok, /const radi = radnjeProzora\.get\(id\) \|\| \(\(\) => \{ wc\.reload\(\); \}\);[^\n]*\n\s*radnjeProzora\.delete\(id\);/);
+});
+test('RAD.23 lokalna kasa se skida šemom kojom je postavljena, a kopija ekrana se uvijek uzima sa servera', () => {
+    assert.match(main, /semaLokalneKase = sema;\s*lokalnaKasaAktivna = true;/);
+    assert.match(main, /protocol\.unhandle\(semaLokalneKase\)/);
+    assert.match(main, /AbortSignal\.timeout\(20000\), bypassCustomProtocolHandlers: true \}\);/);
+    assert.match(main, /ugasiLokalnuKasu\(\);[^\n]*\n\s*if \(mainWindow\) mainWindow\.loadURL\(n\.url\);/, 'povezivanje: ekran ide sa servera');
+});
+test('RAD.24 ručna prijava poslije rada bez interneta završava prijavu bez interneta; tiha obnova je ne okida', () => {
+    const blok = main.slice(main.indexOf('function pratiPrijavu()'), main.indexOf("ipcMain.handle('kasa:odjava'"));
+    assert.match(blok, /cookies\.on\('changed'/);
+    assert.match(blok, /uklonjen \|\| !offlineSesija \|\| obnovaPrijave \|\| !kasaOffline\.jePunaPrijava\(kolacic, server\)/);
+    assert.match(blok, /offlineSesija = kasaOffline\.ocistiSesiju\(offlineSesija\);[\s\S]*ugasiLokalnuKasu\(\);/);
+    assert.match(main, /obnovaPrijave = true;[\s\S]{0,500}finally\(\(\) => \{ obnovaPrijave = false; \}\)/);
+    assert.match(main, /setupAutoUpdater\(\);\s*pratiPrijavu\(\);/);
+});
+test('RAD.25 ponovljen pokušaj instalacije poništi rok prethodnog; nov prozor preusmjeren vani ne ostaje prazan', () => {
+    assert.match(main, /clearTimeout\(rokInstalacije\);[\s\S]{0,400}rokInstalacije = setTimeout\(instalacijaPrekinuta, 60000\)/);
+    assert.match(main, /if \(!ucitano\) setImmediate\(\(\) => \{ if \(!p\.isDestroyed\(\)\) p\.close\(\); \}\);/);
+});
+test('RAD.26 baza firme vraćena na nulu: kasa to sazna iz /api/ping i skloni stare zapise; promjena firme takođe', () => {
+    assert.match(main, /url === server \+ '\/api\/ping'[\s\S]{0,80}provjeriBazuFirme\(json\)/);
+    assert.match(main, /posKes\.skloniStaruBazu\(nastala - 10 \* 60000\)/);
+    assert.match(main, /if \(!istaBaza\) \{ posKes\.skloniFirmu\(dosadasnja\); posKes\.vratiFirmu\(n\.url\); \}/);
+    assert.match(main, /if \(!r \|\| !r\.drugi_racun\) return r;[\s\S]{0,300}await osvjeziPauzu\(\);[\s\S]{0,120}fiskalniMost\.naplati\(p\) : r;/);
+});
+test('RAD.27 kolačić prijave: današnje ime sa servera i staro; token samo za novi PIN ili drugi faktor nije prijava', () => {
+    const { KOLACICI_PRIJAVE, jePunaPrijava } = require('../lib/kasa-offline');
+    assert.deepEqual(KOLACICI_PRIJAVE, ['aierp_token', 'stt_token'], 'stt-hr-server lib/kolacici.js: TOKEN i njegovo STARO_IME');
+    const srv = 'https://abc.aierp.ba';
+    const jwt = (t) => `x.${Buffer.from(JSON.stringify(t)).toString('base64url')}.y`;
+    const k = (jos = {}) => ({ name: 'aierp_token', value: jwt({ id: 1 }), domain: 'abc.aierp.ba', ...jos });
+    assert.equal(jePunaPrijava(k(), srv), true);
+    assert.equal(jePunaPrijava(k({ name: 'stt_token', domain: '.abc.aierp.ba' }), srv), true);
+    for (const jos of [{ name: 'aierp_uredjaj' }, { value: '' }, { domain: 'xyz.aierp.ba' }, { value: jwt({ id: 1, p: 1 }) }, { value: jwt({ id: 1, tf: 1 }) }]) assert.equal(jePunaPrijava(k(jos), srv), false, JSON.stringify(jos));
+    assert.equal(jePunaPrijava(k(), null), false);
+});
+test('RAD.28 PIN koji je server odbio ne šalje se ponovo; kad se server samo ne javlja, pokušava se dalje', async () => {
+    const { obnoviPrijavu } = require('../lib/kasa-offline');
+    const srv = 'https://abc.aierp.ba'; let poslano = 0; let odg;
+    const dohvati = async () => { poslano++; return odg; };
+    const sesija = () => ({ radnik_id: 6, pin: Buffer.from('1234') });
+    let s = sesija();
+    odg = { ok: false, status: 401, json: { error: 'pin_netacan', poruka: 'PIN nije tačan.' } };
+    for (let i = 0; i < 4; i++) assert.equal((await obnoviPrijavu({ server: srv, sesija: s, dohvati })).error, 'pin_netacan');
+    assert.equal(poslano, 1);
+    s = sesija(); poslano = 0; odg = { ok: false, status: 502, json: null };
+    for (let i = 0; i < 3; i++) assert.equal((await obnoviPrijavu({ server: srv, sesija: s, dohvati })).error, 'bez_veze');
+    odg = { ok: false, status: 429, json: { error: 'previse_pokusaja' } };
+    await obnoviPrijavu({ server: srv, sesija: s, dohvati });
+    odg = { ok: true, status: 200, json: { ok: true, radnik: { id: 6 } } };
+    assert.equal((await obnoviPrijavu({ server: srv, sesija: s, dohvati })).ok, true);
+    assert.equal(poslano, 5);
+    s = sesija(); odg = { ok: true, status: 200, json: { ok: true, privremeni: false, uvedi_drugi_faktor: true } };
+    const r = await obnoviPrijavu({ server: srv, sesija: s, dohvati });
+    assert.equal(r.ok, false, 'sesija samo za uključivanje drugog faktora ne otvara kasu'); assert.equal(r.error, 'potrebna_prijava');
 });

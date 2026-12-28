@@ -33,6 +33,10 @@ Desktop aplikacija **Vault aiERP** — proizvod koji se prodaje i iznajmljuje fi
 - **5xx sa servera firme** ide istim putem kao „nema veze" (`serverNedostupan` u main.js). **Pad ekrana**: sam se učita, poslije 3 pada u 5 min pita.
 - **Oštećena baza kase** se na pitanje preimenuje (`pos-kes-ostecena-*.db`), nikad ne briše. **Dnevnik**: `userData/dnevnik.txt` — nikad PIN, kupac ni stavke.
 - **Promjena firme** s neposlanim računima traži potvrdu (`lib/promjena-firme.js`): red na disku ne nosi adresu servera.
+- **„Možda odštampan" ostaje zapamćen i kad server preuzme račun** (`mozda_odstampan`): kasa ga pod istim ključem ne štampa ponovo; ponovna štampa ide samo kroz „Fiskalizuj sve", poslije odluke voditelja na serveru. Uspjeh bez broja računa je isto „možda odštampan".
+- **Faktura, povrat i „Fiskalizuj sve" bez odgovora uređaja**: kad brojač ne može odlučiti, poslije 45 s čovjek gleda traku i upiše broj ili potvrdi da nije odštampan (`lib/odluka-racuna.js` + `odluka-racuna.html`, u build.files; stranica nema most, odgovor ide kroz `#…`). Pita se VAN reda naplata — ostale naplate rade.
+- **`vp:<id>` i `id:<id>` su brojevi iz baze firme**: poslije vraćanja baze na nulu ili promjene firme isti broj je DRUGI račun. Most poredi vrstu, iznos i stavke (`istiRacun`) i ne vraća tuđi broj; stare zapise sklanja `provjeriBazuFirme` (`baza_od` iz `/api/ping`) i `skloniFirmu`/`vratiFirmu`. Server koji ne javlja `baza_od`: ostaje sigurno odbijanje.
+- **Kolačić prijave** se na serveru zove `aierp_token` (staro ime `stt_token` se još čita): `KOLACICI_PRIJAVE` u `lib/kasa-offline.js`. Prijava bez interneta briše oba; do beta.4 se brisalo samo staro ime, pa je prijava prethodnog radnika ostajala. Ručna prijava na serveru završava rad bez interneta (`pratiPrijavu`). PIN koji je server odbio ne šalje se ponovo.
 
 ## Struktura foldera
 
@@ -43,6 +47,7 @@ stt-hr-electron/
 │                         #   SANDBOX: require samo 'electron' — podatke s diska daje main (lib/preload-podaci.js, sendSync)
 ├── povezivanje.html      # ekran „Poveži aplikaciju sa svojom firmom" (v4.2.0) — MORA biti u build.files
 ├── offline.html          # „Nema veze sa serverom" + promjena adrese
+├── odluka-racuna.html    # pitanje „je li račun odštampan?" (lib/odluka-racuna.js) — MORA biti u build.files
 ├── fiskalni-drajver.js   # Tring TFS (lib/fiskalni/tring.js); adresa iz lib/fiskalni-postavke.js (zadano 127.0.0.1:8085)
 ├── lib/fiskalni-postavke.js  # adresa/port TFS-a po računaru (userData/fiskalni-uredjaj.json), nikad javna adresa (test/fiskalni-postavke.test.js)
 ├── lib/fiskalni-veza.js  # zašto se TFS nije javio (poruke po uzroku) i je li uređaj na ovom računaru

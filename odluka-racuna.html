@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="bs">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Račun bez odgovora uređaja</title>
+<!-- 4.8.0-beta.5: pitanje čovjeku koji gleda traku uređaja (lib/odluka-racuna.js). Stranica nema most: odgovor ide kroz #… u adresi. -->
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #fff; color: #1e293b; padding: 26px 28px; font-size: 14px; line-height: 1.5; -webkit-user-select: none; user-select: none; }
+  h1 { font-size: 18px; color: #0f172a; margin-bottom: 8px; }
+  p { color: #475569; margin-bottom: 16px; }
+  .izbor { display: block; border: 1.5px solid #cbd5e1; border-radius: 10px; padding: 12px 14px; margin-bottom: 10px; cursor: pointer; }
+  .izbor:has(input[type=radio]:checked) { border-color: #1D4ED8; background: #eff6ff; }
+  .izbor b { color: #0f172a; }
+  .broj { display: flex; align-items: center; gap: 10px; margin: 10px 0 0 24px; }
+  .broj input { width: 130px; font-size: 16px; padding: 7px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; outline: none; }
+  .broj input:focus { border-color: #1D4ED8; }
+  .pomoc { margin: 6px 0 0 24px; font-size: 12.5px; color: #64748b; }
+  #greska { min-height: 21px; color: #b91c1c; margin: 4px 0 8px; }
+  .dugmad { display: flex; justify-content: flex-end; gap: 10px; }
+  button { font: inherit; font-weight: 600; padding: 9px 18px; border-radius: 10px; border: 1.5px solid #cbd5e1; background: #fff; color: #334155; cursor: pointer; }
+  button.glavno { background: #1D4ED8; border-color: #1D4ED8; color: #fff; }
+  button:disabled { opacity: .45; cursor: default; }
+</style>
+</head>
+<body>
+<form id="f">
+  <h1 id="naslov"></h1>
+  <p>Uređaj nije odgovorio, pa se ne zna je li odštampan. Pogledaj traku uređaja. Odluku potvrđuje voditelj.</p>
+  <label class="izbor"><input type="radio" name="o" value="broj"> <b>Odštampan je</b>
+    <span class="broj"><span>Broj s trake:</span><input id="broj" inputmode="numeric" maxlength="9" autocomplete="off"></span>
+    <span class="pomoc" id="raspon"></span></label>
+  <label class="izbor"><input type="radio" name="o" value="nije"> <b>Nije odštampan</b>, štampaj ga sada</label>
+  <div id="greska" role="alert"></div>
+  <div class="dugmad"><button type="button" id="odustani">Odustani</button><button class="glavno" id="potvrdi" disabled>Potvrdi</button></div>
+</form>
+<script>
+  var q = new URLSearchParams(location.search);
+  var el = function (id) { return document.getElementById(id); };
+  var od = q.get('od') ? Number(q.get('od')) : null;
+  var zadnji = q.get('do') ? Number(q.get('do')) : null;
+  el('naslov').textContent = (q.get('vrsta') === 'povrat' ? 'Povrat od ' : 'Račun od ') + (q.get('iznos') || '') + (q.get('kad') ? ', poslan ' + q.get('kad') : '');
+  if (zadnji !== null) el('raspon').textContent = od !== null && zadnji > od + 1 ? 'Broj je između ' + (od + 1) + ' i ' + zadnji + '.' : 'Zadnji broj na uređaju je ' + zadnji + '.';
+  var izbor = function () { var r = document.querySelector('input[name=o]:checked'); return r ? r.value : null; };
+  var greska = function () {
+    if (izbor() !== 'broj') return '';
+    var t = el('broj').value.trim();
+    if (!/^[1-9]\d*$/.test(t)) return 'Upiši broj računa s trake uređaja (samo cifre).';
+    if (zadnji !== null && Number(t) > zadnji) return 'Zadnji broj na uređaju je ' + zadnji + '. Provjeri broj na traci.';
+    if (od !== null && Number(t) <= od) return 'Taj broj je odštampan prije ovog računa. Provjeri broj na traci.';
+    return '';
+  };
+  document.querySelectorAll('input[name=o]').forEach(function (r) { r.addEventListener('change', function () { el('potvrdi').disabled = false; el('greska').textContent = ''; if (r.value === 'broj') el('broj').focus(); }); });
+  el('broj').addEventListener('focus', function () { document.querySelector('input[value=broj]').checked = true; el('potvrdi').disabled = false; });
+  el('broj').addEventListener('input', function () { el('greska').textContent = ''; });
+  el('odustani').addEventListener('click', function () { location.hash = 'odustani'; });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') location.hash = 'odustani'; });
+  el('f').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var g = greska();
+    el('greska').textContent = g;
+    if (!g && izbor()) location.hash = izbor() === 'broj' ? 'broj=' + Number(el('broj').value.trim()) : 'nije';
+  });
+</script>
+</body>
+</html>

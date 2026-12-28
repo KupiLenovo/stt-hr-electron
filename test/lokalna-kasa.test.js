@@ -67,7 +67,7 @@ test('LK.1 server nedostupan: did-fail-load otvara lokalnu kasu (keš kase + kop
     assert.match(kod, /ipcMain\.handle\('fiskalni:reklamiraj'[^\n]*dozvoljeno\(offlineSesija, 'povrat'\)/);
     // PIN offline sesije nikad na disk; prijava briše kolačić prethodnog korisnika (offline sesija ne dijeli token)
     const prijava = kod.slice(kod.indexOf("ipcMain.handle('kasa:prijava'"), kod.indexOf("ipcMain.handle('kasa:odjava'"));
-    assert.match(prijava, /cookies\.remove\(server, 'stt_token'\)/);
+    assert.match(prijava, /for \(const ime of kasaOffline\.KOLACICI_PRIJAVE\) await session\.defaultSession\.cookies\.remove\(server, ime\)/);
     assert.doesNotMatch(prijava, /writeFile|snimiAdresu|posKes\./, 'PIN ne ide u fajl');
 });
 
