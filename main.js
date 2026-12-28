@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, shell, dialog, Notification, ipcMain, net, session } = require('electron');
+const { app, BrowserWindow, Menu, shell, dialog, Notification, ipcMain, net, session, screen, clipboard, powerMonitor } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const path = require('path');
 const fs = require('fs');
@@ -24,6 +24,22 @@ if (process.env.AIERP_USER_DATA) app.setPath('userData', process.env.AIERP_USER_
 const DIMNI_TEST = process.argv.includes('--smoke');
 const DIMNI_PROFIL = DIMNI_TEST ? (process.env.AIERP_DIMNI_PROFIL || fs.mkdtempSync(path.join(require('os').tmpdir(), 'vault-aierp-dimni-'))) : null;
 if (DIMNI_TEST) { app.setPath('userData', DIMNI_PROFIL); delete process.env.STT_SERVER_URL; }
+
+// 4.8.0-beta.5: program radi JEDNOM po profilu. Dupli klik na ikonu je otvarao drugi program nad istom bazom kase: on bi pri pokretanju
+// račun koji prvi upravo štampa proglasio prekinutim (zatecenoPriStartu), a red bi slala oba. Drugo pokretanje samo pokaže otvoren prozor.
+const PRVI_PROGRAM = DIMNI_TEST || app.requestSingleInstanceLock();
+if (!PRVI_PROGRAM) app.exit(0);
+app.on('second-instance', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+});
+
+// Dnevnik rada na ovom računaru (meni Aplikacija → Otvori dnevnik rada) — bez PIN-a, kupaca i stavki
+const { napraviDnevnik } = require('./lib/dnevnik');
+const dnevnik = napraviDnevnik({ dir: () => app.getPath('userData') });
+const poruka = (e) => (e && e.message) || String(e);
 
 // ==========================================
 // SERVER FIRME (v4.2.0)
@@ -54,9 +70,10 @@ function snimljenaAdresa() {
 function snimiAdresu(url, dodatno = {}) {
     fs.mkdirSync(app.getPath('userData'), { recursive: true });
     // PLT-22: i kanal ažuriranja (beta) je postavka računara, ne firme — ostaje i kad se firma promijeni
-    const { portal, kanal_azuriranja } = konfiguracija();
+    // 4.8.0-beta.5: i „na uređaj štampaju i drugi računari" je osobina računara
+    const { portal, kanal_azuriranja, dijeljen_uredjaj } = konfiguracija();
     fs.writeFileSync(KONFIG(), JSON.stringify({ url, snimljeno: new Date().toISOString(), verzija: app.getVersion(), ...(portal ? { portal } : {}),
-        ...(kanal_azuriranja ? { kanal_azuriranja } : {}), ...dodatno }, null, 2));
+        ...(kanal_azuriranja ? { kanal_azuriranja } : {}), ...(dijeljen_uredjaj ? { dijeljen_uredjaj } : {}), ...dodatno }, null, 2));
 }
 // Naziv firme iz ulaza (samo za prikaz) — važi samo dok je adresa ista (STT_SERVER_URL u razvoju ga ne prikazuje)
 function nazivFirme() {
@@ -120,13 +137,20 @@ function osvjeziPauzuUskoro(ms = 1500) {
     odgodaPauze = setTimeout(() => { odgodaPauze = null; osvjeziPauzu(); }, ms);
 }
 
+// Radnja koju stranica može zaustaviti jer ima nesačuvan unos (beforeunload) — pamti se da se poslije potvrde može ponoviti (ogradiProzor).
+const radnjeProzora = new Map();   // webContents.id → () => …
+function uzUnos(p, radi) {
+    if (!p || p.isDestroyed()) return;
+    radnjeProzora.set(p.webContents.id, radi);
+    radi();
+}
 function otvoriPovezivanje() {
-    if (mainWindow) mainWindow.loadFile(path.join(__dirname, 'povezivanje.html'));
+    uzUnos(mainWindow, () => { mainWindow.loadFile(path.join(__dirname, 'povezivanje.html')); });
 }
 function ucitajServer() {
     const url = trenutniServer();
     if (!mainWindow) return;
-    if (url) mainWindow.loadURL(url); else otvoriPovezivanje();
+    if (url) uzUnos(mainWindow, () => { mainWindow.loadURL(url); }); else otvoriPovezivanje();
 }
 
 // IPC za izbor servera prima SAMO lokalne ekrane aplikacije (file://). Web app sa servera ne smije
@@ -169,8 +193,23 @@ ipcMain.handle('server:povezi', async (e, unos) => {
     } catch {
         return { ok: false, poruka: 'Server na toj adresi se ne javlja. Provjeri adresu i internet.' };
     }
+    // Računi i smjene koje dosadašnja firma još nema ne smiju otići drugoj (lib/promjena-firme.js)
+    const dosadasnja = trenutniServer() || konfiguracija().prethodna_adresa || null;
+    const pitanje = pitanjeZaPromjenu({ stara: dosadasnja, nova: n.url, naziv: nazivFirme(), ...cekaServer() });
+    if (pitanje) {
+        const o = await dialog.showMessageBox(mainWindow, pitanje).catch(() => ({ response: 0 }));
+        if (o.response !== 1) return { ok: false, poruka: posKes.spreman() ? FIRMA_OSTAJE : 'Firma nije promijenjena.' };
+    }
+    if (dosadasnja && dosadasnja !== n.url) {
+        // prijava bez interneta na novoj firmi ne smije nuditi radnike dosadašnje
+        offlineSesija = kasaOffline.ocistiSesiju(offlineSesija);
+        try { kasaOffline.obrisiRadnike(); } catch (e) { dnevnik.upisi('Promjena firme: keš radnika nije obrisan', poruka(e)); }
+        dnevnik.upisi('Promjena firme', `${dosadasnja} → ${n.url}`);
+    }
     // F8: ulaz javlja pauziranu firmu (pauzirana: true) — kasa to zna od prvog trenutka; snimiAdresu briše pauzu prethodne firme
     snimiAdresu(n.url, { ...firma, ...(firma.sifra && ulazPauzirana ? { pauza: pauzaFirme.sljedece(null, { pauzirana: true, izvor: 'ulaz' }, { server: n.url }) } : {}) });
+    // dodatni prozori dosadašnje firme imaju isti most (uređaj, baza kase) — ne ostaju otvoreni uz novu firmu
+    if (dosadasnja && dosadasnja !== n.url) for (const p of BrowserWindow.getAllWindows()) if (p !== mainWindow) p.destroy();
     if (mainWindow) mainWindow.loadURL(n.url);
     return { ok: true, url: n.url, naziv: firma.naziv || null };
 });
@@ -178,7 +217,8 @@ ipcMain.handle('server:povezi', async (e, unos) => {
 // kao stara 4.1.x instalacija (STARA_INSTALACIJA gleda samo postoji li konfiguracija) — sljedeće pokretanje opet pita šifru.
 ipcMain.handle('server:zaboravi', (e) => {
     if (!izLokalneStranice(e)) return { ok: false, poruka: 'Nije dozvoljeno.' };
-    snimiAdresu(null, { zaboravljeno: new Date().toISOString() });
+    const dosadasnja = trenutniServer() || konfiguracija().prethodna_adresa || null;   // da povezivanje zna čiji su računi koji čekaju
+    snimiAdresu(null, { zaboravljeno: new Date().toISOString(), ...(dosadasnja ? { prethodna_adresa: dosadasnja } : {}) });
     return { ok: true };
 });
 
@@ -207,9 +247,20 @@ function setupAutoUpdater() {
         kanal: kanalAzuriranja(),
         posalji: (kanal, podaci) => { if (mainWindow) mainWindow.webContents.send(kanal, podaci); },
         dev: process.argv.includes('--dev'),
+        prijeInstalacije: async () => {
+            instalacija = 'ceka_stampu';
+            stampa.zaustavi();
+            await stampa.kadZavrsi();
+            await cekaj(POSLIJE_STAMPE_MS);
+            instalacija = 'gasi';                    // instalater gasi program — nesačuvan unos ga više ne zadržava (pitanje je to već reklo)
+            setTimeout(instalacijaPrekinuta, 60000);   // ako se program ipak nije ugasio, kasa mora raditi dalje
+        },
+        zabiljezi: (t) => { dnevnik.upisi('Ažuriranje nije uspjelo', t); if (instalacija === 'gasi') instalacijaPrekinuta(); },
     });
     // Auto-provjera 3s nakon pokretanja (tiha — daje app vremena da se ucita); nađena verzija → pitanje korisniku
     setTimeout(() => azuriranje.provjeri(), 3000);
+    // Kasa se ne gasi danima: ponovo svakih 6 h, ali samo kad niko ne radi na računaru (lib/azuriranje.js povremeno)
+    setInterval(() => { azuriranje.povremeno(powerMonitor.getSystemIdleTime()); }, 10 * 60 * 1000);
 }
 
 // PLT-22: beta kanal je postavka OVOG računara (aierp-server.json → kanal_azuriranja), uz potvrdu. Povratak na stabilni kanal ne
@@ -236,6 +287,30 @@ async function promijeniKanal(stavka) {
     if (azuriranje) { azuriranje.promijeniKanal(kanalAzuriranja()); azuriranje.rucnaProvjera(); }
 }
 
+// Računar uz koji je uređaj spojen, a štampaju i drugi preko mreže (veleprodaja): „možda odštampan" račun tada potvrđuje voditelj brojem s
+// trake, jer isti iznos na uređaju može biti račun drugog računara. Bez kvačice se to prepozna tek kad se računi već izmiješaju.
+async function promijeniDijeljenje(stavka) {
+    const ukljuci = !!stavka.checked;
+    const r = await dialog.showMessageBox(mainWindow, {
+        type: 'question',
+        title: 'Fiskalni uređaj',
+        message: ukljuci ? 'Štampaju li na uređaj ovog računara i drugi računari?' : 'Štampa li na uređaj samo ovaj računar?',
+        detail: ukljuci
+            ? 'Kad uređaj ne odgovori na vrijeme, voditelj upisuje broj računa s trake. Program ga neće sam pogađati, jer isti iznos može biti račun drugog računara.'
+            : 'Kad uređaj ne odgovori na vrijeme, program sam provjeri brojač uređaja i prepozna svoj račun.',
+        buttons: ['Da', 'Odustani'],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+    }).catch(() => ({ response: 1 }));
+    if (r.response !== 0) { stavka.checked = !ukljuci; return; }
+    try {
+        const { dijeljen_uredjaj: _staro, ...ostalo } = konfiguracija();
+        fs.mkdirSync(app.getPath('userData'), { recursive: true });
+        fs.writeFileSync(KONFIG(), JSON.stringify({ ...ostalo, ...(ukljuci ? { dijeljen_uredjaj: true } : {}) }, null, 2));
+    } catch { stavka.checked = !ukljuci; }
+}
+
 // Web aplikacija (dugme „Instaliraj") ne instalira direktno — ide kroz ista pitanja u glavnom procesu.
 ipcMain.on('install-update', () => { if (azuriranje) azuriranje.zahtjevInstalacije(); });
 
@@ -249,6 +324,13 @@ ipcMain.on('preload:podaci', (e) => { e.returnValue = PODACI_PRELOAD; });
 // Sva logika u lib-u; ovdje samo HTTP na localhost:8085 (TFS). Greška/timeout → vraćamo objekat, ne bacamo.
 // ==========================================
 const { napraviDrajver } = require('./fiskalni-drajver');
+// Zatvaranje programa i instalacija nove verzije čekaju da uređaj odgovori (lib/stampa-u-toku.js)
+const stampa = require('./lib/stampa-u-toku').napraviPracenje();
+const cekaj = (ms) => new Promise((r) => setTimeout(r, ms));
+const POSLIJE_STAMPE_MS = 1500;   // kasa stigne javiti serveru; rezultat je već na disku i bez toga
+let instalacija = null;   // 'ceka_stampu' → 'gasi' (od „Instaliraj sada" do gašenja programa)
+function pustiStampu() { if (!instalacija && !zatvaranjeCeka) stampa.nastavi(); }
+function instalacijaPrekinuta() { instalacija = null; pustiStampu(); }
 // Adresa/port TFS-a su postavka OVOG računara (userData/fiskalni-uredjaj.json) — npr. veleprodaja gdje računari kolega
 // štampaju preko mreže na jedan računar spojen na fiskalni uređaj (Eldin 17.12.2026). Env TRING_HOST/TRING_PORT ostaje za razvoj.
 // Provjera (nikad javna adresa) je ovdje u glavnom procesu — renderer šalje samo { proizvodjac, host, port }.
@@ -269,19 +351,21 @@ ipcMain.handle('fiskalni:sacuvaj-postavke', (_e, ulaz) => {
 });
 const fiskalniHandler = (fn) => async (_e, arg) => {
     try { return await fn(arg); }
-    catch (e) { return { uspjeh: false, status: 'greska', greska: { poruka: e.message } }; }
+    catch (e) { dnevnik.upisi('Fiskalni uređaj: greška', poruka(e)); return { uspjeh: false, status: 'greska', greska: { poruka: e.message } }; }
 };
+// isto, ali komanda štampa ili mijenja stanje uređaja → program se ne gasi dok je u toku
+const stampaHandler = (fn) => fiskalniHandler(stampa.prati(fn));
 ipcMain.handle('fiskalni:test', fiskalniHandler(() => fiskalni.testVeze()));
 ipcMain.handle('fiskalni:status', fiskalniHandler(() => fiskalni.statusUredjaja()));
 ipcMain.handle('fiskalni:init', fiskalniHandler((a) => fiskalni.inicijalizacija(a && a.op, a && a.loz)));
 // F8: stari put drajvera (bez računa i lokalni_uid-a) — dok je firma pauzirana ništa novo ne ide uređaju
 const bezPauzeDrajvera = (fn) => (a) => { const b = pauzaFirme.blokadaDrajvera(trenutnaPauza()); if (b) { javiPauzu('prodaja'); return b; } return fn(a); };
-ipcMain.handle('fiskalni:fiskalizuj', fiskalniHandler(bezPauzeDrajvera((racun) => fiskalni.fiskalizuj(racun))));
-ipcMain.handle('fiskalni:reklamiraj', fiskalniHandler(bezPauzeDrajvera((a) => (!kasaOffline.dozvoljeno(offlineSesija, 'povrat') ? OFFLINE_POVRAT : fiskalni.reklamiraj(a.racun, a.original_broj)))));
-ipcMain.handle('fiskalni:unos-novca', fiskalniHandler((a) => fiskalni.unosNovca(a.vrsta, a.iznos_fening)));
-ipcMain.handle('fiskalni:povrat-novca', fiskalniHandler((a) => fiskalni.povratNovca(a.vrsta, a.iznos_fening)));
-ipcMain.handle('fiskalni:presjek', fiskalniHandler(() => fiskalni.presjekStanja()));
-ipcMain.handle('fiskalni:dnevni', fiskalniHandler(() => fiskalni.dnevniIzvjestaj()));
+ipcMain.handle('fiskalni:fiskalizuj', stampaHandler(bezPauzeDrajvera((racun) => fiskalni.fiskalizuj(racun))));
+ipcMain.handle('fiskalni:reklamiraj', stampaHandler(bezPauzeDrajvera((a) => (!kasaOffline.dozvoljeno(offlineSesija, 'povrat') ? OFFLINE_POVRAT : fiskalni.reklamiraj(a.racun, a.original_broj)))));
+ipcMain.handle('fiskalni:unos-novca', stampaHandler((a) => fiskalni.unosNovca(a.vrsta, a.iznos_fening)));
+ipcMain.handle('fiskalni:povrat-novca', stampaHandler((a) => fiskalni.povratNovca(a.vrsta, a.iznos_fening)));
+ipcMain.handle('fiskalni:presjek', stampaHandler(() => fiskalni.presjekStanja()));
+ipcMain.handle('fiskalni:dnevni', stampaHandler(() => fiskalni.dnevniIzvjestaj()));
 ipcMain.handle('fiskalni:osnovne', fiskalniHandler(() => fiskalni.osnovneInformacije()));
 
 // ==========================================
@@ -313,6 +397,13 @@ const LJUSKA = () => path.join(app.getPath('userData'), 'kasa-ljuska');
 let offlineSesija = null;          // { radnik_id, skladiste_id, od, vazi_do, pin (Buffer) } — samo u memoriji, PIN nikad na disk
 let lokalnaKasaAktivna = false;    // prozor radi nad kopijom ekrana kase (protocol.handle na originu servera)
 let zadnjeOsvjezavanjeLjuske = 0;
+// Šta dosadašnja firma još nema: računi za /racuni/sync i smjene s diska (lib/promjena-firme.js, Info o serveru)
+const { pitanjeZaPromjenu, ODUSTAO: FIRMA_OSTAJE } = require('./lib/promjena-firme');
+function cekaServer() {
+    if (!posKes.spreman()) return { racuna: 0, smjena: 0, nepoznato: true };
+    try { return { racuna: posKes.nesinhronizovaniBroj(), smjena: kasaOffline.nesinhronizovaneSmjene().length }; }
+    catch { return { racuna: 0, smjena: 0, nepoznato: true }; }
+}
 ipcMain.handle('kasa:paket-spremi', posHandler((paket) => kasaOffline.spremiPaket(paket)));
 ipcMain.handle('kasa:stanje', posHandler(() => ({ ...kasaOffline.stanje(), lokalna_kasa: lokalnaKasaAktivna, sesija: offlineSesija ? { radnik_id: offlineSesija.radnik_id, od: offlineSesija.od } : null })));
 ipcMain.handle('kasa:kase', posHandler(() => ({ kase: kasaOffline.kase() })));
@@ -376,6 +467,20 @@ function otvoriLokalnuKasu() {
     mainWindow.loadURL(lokalnaKasa.adresaKase(server));
     return true;
 }
+// 4.8.0-beta.5: lokalna kasa bez prijavljenog radnika (npr. neko je osvježio ekran dok se server ažurirao) nije imala put nazad: kopija
+// ekrana se servirala i poslije F5, i kad server davno radi. Sad se pusti čim se server javi — stranica ostaje, a sljedeće učitavanje ide sa
+// servera. S prijavom bez interneta se ne dira: nju obnavlja kasa (kasa:obnovi-sesiju) prije slanja reda.
+let provjeraPovratka = false;
+async function pustiLokalnuKasuKadServerRadi() {
+    const server = trenutniServer();
+    if (!lokalnaKasaAktivna || offlineSesija || !server || provjeraPovratka) return;
+    provjeraPovratka = true;
+    try {
+        const r = await net.fetch(server + '/api/ping', { signal: AbortSignal.timeout(8000), cache: 'no-store', bypassCustomProtocolHandlers: true });
+        const j = await r.json().catch(() => null);
+        if (r.ok && j && j.ok === true && !offlineSesija) ugasiLokalnuKasu();
+    } catch { /* još nema veze */ } finally { provjeraPovratka = false; }
+}
 function ugasiLokalnuKasu() {
     if (!lokalnaKasaAktivna) return;
     const server = trenutniServer();
@@ -383,15 +488,24 @@ function ugasiLokalnuKasu() {
     lokalnaKasaAktivna = false;
 }
 // Poslije uspješnog učitavanja servera: kopija ekrana kase se osvježi u pozadini (najviše jednom u 30 min; samo kad se build promijeni).
+// 4.8.0-beta.5: i dok je kasa otvorena (tajmer u whenReady) — stranica se ne učitava danima, pa je kopija ostajala stara; neuspjelo
+// preuzimanje se ponavlja za 5 min, ne tek za 30.
+const LJUSKA_MS = 30 * 60 * 1000;
+let razlogLjuske = null;   // u dnevnik samo kad se razlog promijeni (bez interneta bi se ponavljao svakih 5 min)
 function osvjeziLjuskuUPozadini() {
     const server = trenutniServer();
-    if (!server || lokalnaKasaAktivna || Date.now() - zadnjeOsvjezavanjeLjuske < 30 * 60 * 1000) return;
+    if (!server || lokalnaKasaAktivna || Date.now() - zadnjeOsvjezavanjeLjuske < LJUSKA_MS) return;
     zadnjeOsvjezavanjeLjuske = Date.now();
     lokalnaKasa.osvjeziLjusku({ server, dir: LJUSKA(), dohvati: async (url) => {
         const r = await net.fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(20000) });
         const bajtovi = Buffer.from(await r.arrayBuffer());
         return { ok: r.ok, status: r.status, bajtovi, tekst: bajtovi.toString('utf8') };
-    } }).catch((e) => { if (process.argv.includes('--dev')) console.error('kasa-ljuska:', e.message); });
+    } }).catch((e) => ({ ok: false, razlog: poruka(e) })).then((r) => {
+        if (r.ok) return;
+        zadnjeOsvjezavanjeLjuske = Date.now() - LJUSKA_MS + 5 * 60 * 1000;
+        if (r.razlog !== razlogLjuske) dnevnik.upisi('Kopija ekrana kase (rad bez interneta) nije osvježena', r.razlog);
+        razlogLjuske = r.razlog;
+    });
 }
 
 // ==========================================
@@ -399,7 +513,9 @@ function osvjeziLjuskuUPozadini() {
 // fiskalni:naplati je JEDINI put računa do uređaja za protokol ≥ 4.3.0 (renderer tek poslije javi serveru).
 // ==========================================
 const { napraviMost } = require('./lib/fiskalni-most');
-const fiskalniMost = napraviMost({ drajver: fiskalni, posKes });
+// Uređaj je na ovom računaru, a štampaju i drugi (meni Aplikacija): ovdje se to iz adrese ne vidi, pa kaže administrator
+const uredjajSeDijeli = () => konfiguracija().dijeljen_uredjaj === true;
+const fiskalniMost = napraviMost({ drajver: fiskalni, posKes, dijeliSeUredjaj: uredjajSeDijeli });
 // MAL-20: offline sesija smije samo prodaju i smjenu — povrat (reklamirani račun) na uređaj ne ide dok radnik nije prijavljen na serveru
 const OFFLINE_POVRAT = { uspjeh: false, status: 'greska', greska: { kod: 'offline_samo_prodaja', poruka: 'Bez interneta kasa radi samo prodaju i smjenu — povrat i storno idu kad se veza vrati.' } };
 // F8: pauzirana firma — naplata bez računa sa servera (offline) ne ide uređaju; račun koji je server upisao (racun_id) znači da firma
@@ -413,9 +529,9 @@ function naplatiUzPauzu(p) {
     }
     return fiskalniMost.naplati(p);
 }
-ipcMain.handle('fiskalni:naplati', fiskalniHandler((p) => ((p && p.tip === 'reklamirani' && !kasaOffline.dozvoljeno(offlineSesija, 'povrat')) ? OFFLINE_POVRAT : naplatiUzPauzu(p))));
-ipcMain.handle('fiskalni:duplikat', fiskalniHandler((a) => fiskalniMost.duplikat(a)));
-ipcMain.handle('fiskalni:periodicni', fiskalniHandler((a) => fiskalniMost.periodicni(a)));
+ipcMain.handle('fiskalni:naplati', stampaHandler((p) => ((p && p.tip === 'reklamirani' && !kasaOffline.dozvoljeno(offlineSesija, 'povrat')) ? OFFLINE_POVRAT : naplatiUzPauzu(p))));
+ipcMain.handle('fiskalni:duplikat', stampaHandler((a) => fiskalniMost.duplikat(a)));
+ipcMain.handle('fiskalni:periodicni', stampaHandler((a) => fiskalniMost.periodicni(a)));
 ipcMain.handle('fiskalni:rezim', fiskalniHandler(() => fiskalniMost.provjeriRezim()));
 
 // v4.0.0: offline ekran "Pokusaj ponovo" dugme — ponovo ucitaj novi UI sa servera
@@ -474,7 +590,34 @@ ipcMain.on('system-notif', (event, { naslov, poruka, stranica }) => {
 // ==========================================
 // KREIRANJE PROZORA
 // ==========================================
-function createWindow() {
+// Baza kase se nije otvorila (4.8.0-beta.5): do sada bez ikakve poruke — kasa se otvorila, a svaki račun je pucao na uređaju s „kes nije
+// inicijalizovan". Oštećen fajl (nestanak struje) se na pitanje skloni i pravi se nov; ostale greške (zaključan fajl, pun disk) se samo kažu.
+let greskaBaze = null;
+async function javiGreskuBaze() {
+    if (!greskaBaze || !mainWindow) return;
+    const e = greskaBaze;
+    if (!posKes.ostecena(e)) {
+        await dialog.showMessageBox(mainWindow, { type: 'error', title: NAZIV_PROIZVODA, message: 'Baza kase na ovom računaru se nije otvorila.',
+            detail: `Kasa ne može štampati račune dok se to ne riješi.\n\nProvjeri ima li mjesta na disku, zatvori program i pokreni ga ponovo. Ako se ponovi, ponovo pokreni računar.\n\nGreška: ${poruka(e)}`, buttons: ['U redu'], noLink: true }).catch(() => {});
+        return;
+    }
+    const r = await dialog.showMessageBox(mainWindow, { type: 'error', title: NAZIV_PROIZVODA, message: 'Baza kase na ovom računaru je oštećena.',
+        detail: 'Kasa može nastaviti s novom, praznom bazom. Stara se ne briše — ostaje u folderu programa, jer su u njoj možda računi koje server još nema.\n\n' +
+            'Prije nego ponovo pošalješ račune koji čekaju fiskalizaciju, uporedi zadnje račune na serveru s trakom uređaja: ono što je odštampano ne smije ponovo na uređaj.',
+        buttons: ['Zatvori program', 'Nastavi s novom bazom'], defaultId: 1, cancelId: 0, noLink: true }).catch(() => ({ response: 0 }));
+    if (r.response !== 1) { app.quit(); return; }
+    try {
+        const gdje = posKes.skloniOstecenu(app.getPath('userData'));
+        dnevnik.upisi('Oštećena baza kase je sklonjena', gdje);
+        greskaBaze = null;
+        otvoriBazuKase();
+    } catch (g) { greskaBaze = g; }
+    if (greskaBaze) {
+        dnevnik.upisi('Nova baza kase se nije otvorila', poruka(greskaBaze));
+        await dialog.showMessageBox(mainWindow, { type: 'error', title: NAZIV_PROIZVODA, message: 'Ni nova baza kase se nije otvorila.', detail: `Ponovo pokreni računar pa program.\n\nGreška: ${poruka(greskaBaze)}`, buttons: ['U redu'], noLink: true }).catch(() => {});
+    } else ucitajServer();
+}
+function otvoriBazuKase() {
     try {
         posKes.init(app.getPath('userData'));
         kasaOffline.init(posKes.baza());   // MAL-20/21: keš radnje, offline prijava i smjena nad istom pos-kes.db
@@ -482,12 +625,148 @@ function createWindow() {
         // Best-effort i bez blokiranja prozora; renderer poslije (sinhronizuj) šalje razriješene rezultate serveru.
         // Kaos test (4.3.0): prvo (sinhrono) red ostavljen usred naplate → greska/nepoznato, da ga sync ne pošalje kao nefiskalizovan.
         fiskalniMost.zateceno();
-        fiskalniMost.pokretanje().catch((e) => { if (process.argv.includes('--dev')) console.error('oporavak reda:', e.message); });
+        fiskalniMost.pokretanje().then((r) => { if (r.provjereno || r.nedostupno) dnevnik.upisi('Računi bez odgovora uređaja', JSON.stringify(r)); })
+            .catch((e) => dnevnik.upisi('Provjera računa bez odgovora uređaja nije uspjela', poruka(e)));
         try { posKes.zurnalProred(90); posKes.redProred(90); } catch { /* prored žurnala/reda nije kritičan */ }
-    } catch (e) { if (process.argv.includes('--dev')) console.error('pos-kes init:', e.message); }
+    } catch (e) {
+        greskaBaze = e;
+        posKes.zatvori();
+        dnevnik.upisi('Baza kase se nije otvorila', poruka(e));
+        if (process.argv.includes('--dev')) console.error('pos-kes init:', e.message);
+    }
+}
+
+// 4.2.0: preload daje stranici fiskalni uređaj i bazu kase → u prozoru ostaje samo server firme, ostalo ide u sistemski pregledač
+// (lib/granice-prozora.js). 4.8.0-beta.5: isto važi i za prozore koje otvori stranica (štampa, PDF, link „u novom prozoru").
+// (loadURL/loadFile iz main procesa ne prolaze ovdje — samo navigacija koju pokrene stranica.)
+const { odlukaAdrese, vrstaProzora, smijeDozvolu } = require('./lib/granice-prozora');
+const pustiUnos = new Set();   // webContents.id prozora za koji je korisnik potvrdio da odbacuje nesačuvan unos
+function ogradiProzor(p, prozor, { preusmjeren = () => false } = {}) {
+    const wc = p.webContents;
+    const id = wc.id;
+    const odluka = (url, koji) => odlukaAdrese(url, { server: trenutniServer(), lokalni: LOKALNI_EKRANI, prozor: koji });
+    wc.on('will-navigate', (event, url) => {
+        const o = odluka(url, prozor);
+        if (o === 'ostani') return;
+        event.preventDefault();
+        if (o === 'vani') shell.openExternal(url);
+    });
+    // Preusmjerenje sa servera (302) ne prolazi kroz will-navigate: tuđa stranica bi ostala u prozoru koji ima most za uređaj.
+    wc.on('will-redirect', (event, url, _uMjestu, glavniOkvir) => {
+        if (glavniOkvir === false) return;
+        const o = odluka(url, prozor);
+        if (o === 'ostani') return;
+        event.preventDefault();
+        dnevnik.upisi('Server je preusmjerio na drugu adresu — zaustavljeno', String(url).split(/[?#]/)[0]);
+        if (!preusmjeren(url) && o === 'vani') shell.openExternal(url);
+    });
+    // Stranica štampa zapisnik i potvrde preko window.open('','_blank') + w.print() (about:blank) i otvara PDF/Excel kao blob:/data: —
+    // to ostaje u aplikaciji, kao i link na ISTI server: u sistemskom pregledaču korisnik nije prijavljen. Stranica servera dobija isti
+    // preload kao glavni prozor: kasa otvorena u njoj bi bez mosta snimala račune mimo uređaja.
+    wc.setWindowOpenHandler(({ url }) => {
+        const o = odluka(url, 'dodatni');
+        if (o === 'vani') shell.openExternal(url);
+        if (o !== 'ostani') return { action: 'deny' };
+        return vrstaProzora(url, { server: trenutniServer() }) === 'server'
+            ? { action: 'allow', overrideBrowserWindowOptions: { webPreferences: { preload: path.join(__dirname, 'preload.js') } } }
+            : { action: 'allow' };
+    });
+    wc.on('did-create-window', (dijete, { url }) => {
+        ogradiProzor(dijete, vrstaProzora(url, { server: trenutniServer() }));
+        dijete.webContents.on('render-process-gone', () => { if (!dijete.isDestroyed()) dijete.destroy(); });   // glavni prozor se sam vrati
+    });
+    // Nesačuvan unos (stranica koristi beforeunload): Electron u tom slučaju samo ne uradi ništa — X, „Zatvori" i F5 su izgledali pokvareno.
+    // Pitanje ide poslije (asinhrono): sinhroni dijalog bi zaustavio i odgovor uređaja koji se upravo čeka.
+    p.on('close', () => { radnjeProzora.set(id, () => { if (!p.isDestroyed()) p.close(); }); });
+    wc.on('will-prevent-unload', (event) => {
+        if (instalacija === 'gasi' || pustiUnos.delete(id)) { event.preventDefault(); return; }
+        const radi = radnjeProzora.get(id);
+        const gasi = gasiProgram;
+        gasiProgram = false;
+        pustiStampu();
+        if (!radi) return;
+        dialog.showMessageBox(p, { type: 'question', title: NAZIV_PROIZVODA, message: 'Imaš unos koji nije sačuvan.',
+            detail: 'Ako nastaviš, taj unos se gubi.', buttons: ['Vrati me na unos', 'Nastavi bez čuvanja'], defaultId: 0, cancelId: 0, noLink: true })
+            .then((r) => {
+                if (r.response !== 1) return;
+                // tek kad se prethodni pokušaj do kraja otkaže: ponovljeno učitavanje u istom trenutku Chromium zanemari
+                setTimeout(() => {
+                    if (p.isDestroyed()) return;
+                    pustiUnos.add(id);
+                    setTimeout(() => pustiUnos.delete(id), 5000);   // potvrda važi za ovu radnju, ne za sljedeći unos
+                    if (gasi) app.quit(); else radi();
+                }, 100);
+            }).catch(() => {});
+    });
+    wc.on('did-navigate', () => { radnjeProzora.delete(id); pustiUnos.delete(id); });
+    p.on('closed', () => { radnjeProzora.delete(id); pustiUnos.delete(id); });
+}
+// F5 / „Osvježi": prozor u kojem je korisnik; lokalna kasa bez prijave prvo proba server
+function osvjeziProzor(p) {
+    if (!p || p.isDestroyed()) return;
+    if (p === mainWindow && lokalnaKasaAktivna && !offlineSesija) { ugasiLokalnuKasu(); ucitajServer(); return; }
+    uzUnos(p, () => p.webContents.reload());
+}
+// Prozor otvoren samo da bi se preuzeo fajl (npr. Excel sa servera) ostaje prazan — sakrije se odmah i zatvori kad preuzimanje završi.
+function zatvoriPrazanPoslijePreuzimanja(stavka, wc) {
+    const p = wc && !wc.isDestroyed() ? BrowserWindow.fromWebContents(wc) : null;
+    if (!p || p === mainWindow || !/^(about:blank)?$/.test(wc.getURL())) return;
+    p.hide();
+    stavka.once('done', () => { if (!p.isDestroyed()) p.close(); });
+}
+
+const padEkrana = require('./lib/pad-ekrana');
+const prozorLib = require('./lib/prozor');
+const mojiEkrani = () => { const g = screen.getPrimaryDisplay(); return [g, ...screen.getAllDisplays().filter((e) => e.id !== g.id)].map((e) => e.workArea); };
+let razlogNedostupnosti = null;   // u dnevnik samo kad se promijeni (ekran „Nema veze" pokušava svakih 12 s)
+let padoviEkrana = [];
+async function ekranSeSrusio(detalji) {
+    if (!mainWindow || detalji.reason === 'clean-exit') return;
+    dnevnik.upisi('Ekran se srušio', `${detalji.reason} (${detalji.exitCode})`);
+    const o = padEkrana.odlukaPoslijePada(padoviEkrana);
+    padoviEkrana = o.padovi;
+    if (o.radnja === 'pitaj') {
+        const r = await dialog.showMessageBox(mainWindow, { type: 'error', title: NAZIV_PROIZVODA, message: 'Ekran se više puta zaredom srušio.',
+            detail: 'Računi i smjena su sačuvani na ovom računaru. Zatvori ostale programe ili ponovo pokreni računar, pa učitaj ponovo.',
+            buttons: ['Učitaj ponovo', 'Zatvori program'], defaultId: 0, cancelId: 0, noLink: true }).catch(() => ({ response: 0 }));
+        if (r.response === 1) { app.quit(); return; }
+        padoviEkrana = [];
+    }
+    setTimeout(() => { osvjeziProzor(mainWindow); }, 500);
+}
+
+let gasiProgram = false;
+app.on('before-quit', () => { gasiProgram = true; });
+let zatvaranjeCeka = false;
+// Zatvaranje dok uređaj štampa: program sačeka odgovor pa se sam zatvori (račun bi inače ostao „možda odštampan"). Od tog trenutka se
+// uređaju ne šalje ništa novo: „Fiskalizuj sve" bi inače između dva računa odmah poslao sljedeći.
+function sacekajStampu(event) {
+    stampa.zaustavi();
+    if (!stampa.uToku()) {
+        setTimeout(() => { if (mainWindow) pustiStampu(); }, 10000);   // zatvaranje je ipak otkazano → kasa radi dalje
+        return;
+    }
+    event.preventDefault();
+    const saGasenjem = gasiProgram;
+    gasiProgram = false;
+    if (zatvaranjeCeka) return;
+    zatvaranjeCeka = true;
+    const prekid = new AbortController();
+    dialog.showMessageBox(mainWindow, { type: 'info', title: NAZIV_PROIZVODA, message: 'Fiskalni uređaj upravo štampa.',
+        detail: 'Program će se sam zatvoriti čim uređaj odgovori.', buttons: ['U redu'], noLink: true, signal: prekid.signal }).catch(() => {});
+    stampa.kadZavrsi().then(() => cekaj(POSLIJE_STAMPE_MS)).then(() => {
+        zatvaranjeCeka = false;
+        prekid.abort();
+        if (saGasenjem) app.quit(); else if (mainWindow) mainWindow.close();
+    });
+}
+
+function createWindow() {
+    otvoriBazuKase();
+    const mjere = prozorLib.pocetneMjere(prozorLib.procitaj(app.getPath('userData')), mojiEkrani());
+    const { uvecan, ...velicina } = mjere;
     mainWindow = new BrowserWindow({
-        width: 1400,
-        height: 900,
+        ...velicina,
         minWidth: 800,
         minHeight: 600,
         title: `${NAZIV_PROIZVODA} — poslovni sistem`,
@@ -507,6 +786,13 @@ function createWindow() {
         titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     });
 
+    ogradiProzor(mainWindow, 'glavni', { preusmjeren: (url) => {
+        const sad = mainWindow.webContents.getURL();
+        if (sad && !sad.startsWith('file:')) return false;   // korisnik je kliknuo link — stranica ostaje, adresa ide u pregledač
+        serverNedostupan(`preusmjerava na ${String(url).split(/[?#]/)[0]}`);
+        return true;
+    } });
+
     // v4.2.0: UI sa servera FIRME (postavka ovog racunara); bez postavke → ekran za povezivanje
     ucitajServer();
 
@@ -514,16 +800,28 @@ function createWindow() {
     // errorCode -3 = ABORTED (npr. redirect/reload u toku) — ignorisi, nije prava greska.
     // MAL-20: računar kase s kešom radnje (radnici, rok 72 h od zadnje veze) i kopijom ekrana kase otvara LOKALNU KASU — radnik se prijavi
     // PIN-om i prodaje bez interneta. Ostali (ili kad ni lokalna kasa ne uspije) dobijaju offline.html kao i do sada.
-    mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL, isMainFrame) => {
-        if (!isMainFrame || errorCode === -3) return;
+    const serverNedostupan = (razlog) => {
         const server = trenutniServer();
+        if (razlog !== razlogNedostupnosti) dnevnik.upisi('Server se ne učitava', `${server || 'nije postavljen'}: ${razlog}`);
+        razlogNedostupnosti = razlog;
         let odluka = 'offline';
         try { odluka = lokalnaKasaAktivna ? 'offline' : lokalnaKasa.odlukaPriGresci({ server, stanjeKesa: kasaOffline.stanje(), ljuska: lokalnaKasa.ljuskaSpremna(LJUSKA(), server) }); } catch { odluka = 'offline'; }
         if (odluka === 'lokalna_kasa' && otvoriLokalnuKasu()) return;
         ugasiLokalnuKasu();
         const pauza = trenutnaPauza();
         mainWindow.loadFile(path.join(__dirname, 'offline.html'), { query: { server: server || '', ...(pauza ? { pauza: pauzaFirme.poruka(pauza, 'prodaja') } : {}) } });
+    };
+    mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+        if (isMainFrame && errorCode !== -3) serverNedostupan(`${errorCode} ${errorDescription}`);
     });
+    // 4.8.0-beta.5: server se podiže (ažuriranje aiERP-a, 502/503/504 od nginx-a) — za Chromium je to USPJEŠNO učitana stranica, pa je kasa
+    // ostajala na „502 Bad Gateway" bez ponovnog pokušaja dok je neko ne osvježi. Isti put kao bez interneta: lokalna kasa ili „Nema veze".
+    mainWindow.webContents.on('did-navigate', (_e, url, kod) => {
+        const server = trenutniServer();
+        if (server && lokalnaKasa.serverSePodize(server, url, kod)) serverNedostupan(`HTTP ${kod}`);
+        else if (server && url.startsWith(server)) razlogNedostupnosti = null;
+    });
+    mainWindow.webContents.on('render-process-gone', (_e, detalji) => { ekranSeSrusio(detalji); });
     // Server se učitao: kopija ekrana kase za dane bez interneta (u pozadini, ne koči prozor)
     mainWindow.webContents.on('did-finish-load', () => {
         try { const server = trenutniServer(); if (server && mainWindow.webContents.getURL().startsWith(server)) { osvjeziLjuskuUPozadini(); osvjeziPauzu(); } } catch { /* nije kritično */ }
@@ -533,41 +831,20 @@ function createWindow() {
         try { const server = trenutniServer(); if (d.statusCode === 423 && server && new URL(d.url).origin === new URL(server).origin) osvjeziPauzuUskoro(); } catch { /* nije kritično */ }
     });
 
-    // v4.2.0: prozor ostaje na serveru firme. Preload daje stranici fiskalni printer i POS kes, pa
-    // tudja stranica u ovom prozoru ne smije ni da se otvori — eksterni link ide u sistemski browser.
-    // (loadURL/loadFile iz main procesa ne prolaze ovdje — samo navigacija koju pokrene stranica.)
-    mainWindow.webContents.on('will-navigate', (event, url) => {
-        let cilj;
-        try { cilj = new URL(url); } catch { return event.preventDefault(); }
-        // vlastiti lokalni ekrani (povezivanje, offline) — web stranica do file:// ionako ne moze (Chromium)
-        if (cilj.protocol === 'file:' && url.startsWith(LOKALNI_EKRANI)) return;
-        const server = trenutniServer();
-        if (server && cilj.origin === new URL(server).origin) return;
-        event.preventDefault();
-        // web → sistemski browser; mailto:/tel: (mail i telefon partnera) → sistemske aplikacije
-        if (['https:', 'http:', 'mailto:', 'tel:'].includes(cilj.protocol)) shell.openExternal(url);
-    });
-
     mainWindow.once('ready-to-show', () => {
+        if (uvecan && !DIMNI_TEST) mainWindow.maximize();   // tek sad: maximize() na Windowsu pokaže i prozor koji još nije učitan
         mainWindow.show();
         mainWindow.focus();
+        if (!DIMNI_TEST) javiGreskuBaze();
         if (process.env.NODE_ENV === 'development' || process.argv.includes('--dev')) {
             mainWindow.webContents.openDevTools();
         }
     });
 
-    mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-        // Novi UI stampa zapisnik/potvrde preko window.open('','_blank') + w.print()
-        // (url = 'about:blank') i otvara PDF/Excel kao blob:/data:. Sve to mora ostati
-        // U APP-u (ne shell), inace stampa pukne ili se otvori prazan browser tab.
-        if (!url || url === 'about:blank' || url.startsWith('blob:') || url.startsWith('data:')) {
-            return { action: 'allow' };
-        }
-        // Pravi eksterni linkovi (npr. lager_url dobavljaca) → sistemski browser.
-        shell.openExternal(url);
-        return { action: 'deny' };
+    mainWindow.on('close', (event) => {
+        if (!DIMNI_TEST) prozorLib.sacuvaj(app.getPath('userData'), { mjere: mainWindow.getNormalBounds(), uvecan: mainWindow.isMaximized() });
+        sacekajStampu(event);
     });
-
     mainWindow.on('closed', () => { mainWindow = null; });
 }
 
@@ -583,7 +860,7 @@ function buildMenu() {
     const template = [
         ...(isMac ? [{ label: app.name, submenu: [{ role: 'about' }, { type: 'separator' }, { role: 'quit' }] }] : []),
         { label: 'Aplikacija', submenu: [
-            { label: 'Osvjezi', accelerator: 'F5', click: () => { if (mainWindow) mainWindow.reload(); } },
+            { label: 'Osvjezi', accelerator: 'F5', click: (_stavka, p) => osvjeziProzor(p || mainWindow) },
             { type: 'separator' },
             { label: 'Provjeri ažuriranja', click: () => {
                 // v4.0.1: rucna provjera daje vidljiv rezultat (azurni / dostupno / greska); nova verzija → pitanje (PLT-39)
@@ -591,17 +868,30 @@ function buildMenu() {
             }},
             { label: 'Probne verzije (beta)', type: 'checkbox', checked: kanalAzuriranja() === azuriranjeLib.KANALI.BETA, click: (stavka) => promijeniKanal(stavka) },
             { type: 'separator' },
-            { label: 'DevTools', accelerator: 'CmdOrCtrl+Shift+I', click: () => { if (mainWindow) mainWindow.webContents.toggleDevTools(); } },
+            { label: 'DevTools', accelerator: 'CmdOrCtrl+Shift+I', click: (_stavka, p) => { const w = p || mainWindow; if (w) w.webContents.toggleDevTools(); } },
             { type: 'separator' },
-            { label: 'Info o serveru', click: () => {
+            { label: 'Info o serveru', click: async () => {
                 const url = trenutniServer();
-                dialog.showMessageBox(mainWindow, {
+                const uredjaj = trenutnePostavkeFiskalnog();
+                const ceka = cekaServer();
+                const podaci = `${nazivFirme() ? `Firma: ${nazivFirme()}\n` : ''}Server: ${url || 'nije postavljen'}\nVeza: ${url && url.startsWith('https://') ? 'šifrovana (https)' : 'nešifrovana'}\n${trenutnaPauza() ? 'Stanje firme: pauzirana (samo pregled, bez nove prodaje)\n' : ''}Verzija aplikacije: ${app.getVersion()}${kanalAzuriranja() === azuriranjeLib.KANALI.BETA ? ' (beta kanal)' : ''}
+Fiskalni uređaj (Tring Fiscal Server): ${uredjaj.host}:${uredjaj.port}${uredjaj.izvor === 'sacuvano' ? '' : ' (zadano)'}
+Baza kase: ${posKes.spreman() ? 'otvorena' : 'NIJE otvorena'}
+Čeka slanje serveru: ${ceka.nepoznato ? 'ne zna se (baza kase nije otvorena)' : `računa ${ceka.racuna}, smjena ${ceka.smjena}`}`;
+                const r = await dialog.showMessageBox(mainWindow, {
                     type: 'info',
                     title: 'Server firme',
                     message: `${NAZIV_PROIZVODA} — server firme`,
-                    detail: `${nazivFirme() ? `Firma: ${nazivFirme()}\n` : ''}Server: ${url || 'nije postavljen'}\nVeza: ${url && url.startsWith('https://') ? 'šifrovana (https)' : 'nešifrovana'}\n${trenutnaPauza() ? 'Stanje firme: pauzirana (samo pregled, bez nove prodaje)\n' : ''}Verzija aplikacije: ${app.getVersion()}${kanalAzuriranja() === azuriranjeLib.KANALI.BETA ? ' (beta kanal)' : ''}`
-                });
+                    detail: podaci,
+                    buttons: ['U redu', 'Kopiraj podatke'],
+                    defaultId: 0,
+                    cancelId: 0,
+                    noLink: true
+                }).catch(() => ({ response: 0 }));
+                if (r.response === 1) clipboard.writeText(podaci);
             }},
+            { label: 'Na ovaj fiskalni uređaj štampaju i drugi računari', type: 'checkbox', checked: uredjajSeDijeli(), click: (stavka) => promijeniDijeljenje(stavka) },
+            { label: 'Otvori dnevnik rada', click: () => { dnevnik.upisi('Dnevnik otvoren iz menija'); shell.showItemInFolder(dnevnik.putanja()); } },
             { label: 'Promijeni firmu…', click: async () => {
                 const r = await dialog.showMessageBox(mainWindow, {
                     type: 'question',
@@ -632,7 +922,13 @@ function buildMenu() {
 // APP LIFECYCLE
 // ==========================================
 app.whenReady().then(() => {
+    if (!PRVI_PROGRAM) return;
     Menu.setApplicationMenu(buildMenu());
+    dnevnik.upisi('Program pokrenut', `verzija ${app.getVersion()}, ${process.platform} ${require('os').release()}`);
+    // Kamera (barkod), obavijesti, ostava… samo serveru firme i lokalnim ekranima — ne tuđem sadržaju ugrađenom u stranicu
+    session.defaultSession.setPermissionRequestHandler((wc, _dozvola, odgovor, detalji) =>
+        odgovor(smijeDozvolu((detalji && detalji.requestingUrl) || (wc ? wc.getURL() : ''), { server: trenutniServer(), lokalni: LOKALNI_EKRANI })));
+    session.defaultSession.on('will-download', (_e, stavka, wc) => zatvoriPrazanPoslijePreuzimanja(stavka, wc));
     // Prvi start (nova instalacija ili 4.6.0 poslije 4.1.x): zapis bez adrese, da odluka „stara/nova" pada samo jednom — ekran za
     // povezivanje dalje sam pita šifru firme. 4.6.0 (odluka 10): stara instalacija više ne ide tiho na server jedne firme; pamti se
     // samo trag prelaza (ekran kaže da je aplikacija ažurirana). Ništa od ovoga ne smije spriječiti otvaranje prozora.
@@ -644,6 +940,8 @@ app.whenReady().then(() => {
     if (DIMNI_TEST) return pokreniDimniTest();   // bez ažuriranja i bez provjere pauze — samo prozor, baza kase i mostovi
     setupAutoUpdater();
     setInterval(() => { osvjeziPauzu(); }, 5 * 60 * 1000);   // F8: pauza se vidi i dok je ekran otvoren (bez novog učitavanja)
+    setInterval(() => { pustiLokalnuKasuKadServerRadi(); }, 15 * 1000);
+    setInterval(() => { osvjeziLjuskuUPozadini(); }, 5 * 60 * 1000);   // sama pazi na 30 min; kopija ekrana kase ostaje svježa i kad se kasa ne gasi
 
     app.on('activate', () => {
         if (BrowserWindow.getAllWindows().length === 0) createWindow();

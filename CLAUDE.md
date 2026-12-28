@@ -4,7 +4,7 @@
 
 Desktop aplikacija **Vault aiERP** — proizvod koji se prodaje i iznajmljuje firmama; **STT d.o.o. Sarajevo je firma 0** (Eldin 10.09.2026: „exe mi je potreban jer ćemo prodavati i iznajmljivati software"). Tanak omotač: UI se učitava sa servera firme, a desktop dodaje fiskalni printer (Tring, IPC), offline kasu (`lib/pos-kes.js`, ugrađeni `node:sqlite`) i auto-update.
 
-**Verzija:** 4.8.0-beta.4 — probno izdanje: adresa i port Tring Fiscal Servera kao postavka računara (ekran Test fiskalnog uređaja u aiERP-u; računari kolega štampaju preko mreže na jedan računar spojen na fiskalni uređaj — veleprodaja, Eldin 17.12.2026), ime računara u mreži ide na lokalnu IPv4 adresu. Prije: 4.8.0-beta.3 — popravljen postupak izdanja (JEDAN nacrt po tagu sa svim fajlovima obje platforme, provjera spiska prije objave, beta*.yml za beta kanal; 25.11.2026). Prije: 4.8.0-beta.2 — Electron 45 (umjesto 28, van podrške), baza kase na ugrađenom `node:sqlite` umjesto better-sqlite3 (izdanje nepotpuno: Mac fajlovi ostali u drugom nacrtu); 4.8.0-beta.1 — probno izdanje PLT-22/PLT-39 (bez admin prava, ažuriranje uz potvrdu, izdanje kroz nacrt i odobrenje; Eldin 24.11.2026); 4.7.0 (brend Vault aiERP — znak „Dvije trake", natpis VAULT; R73, odluka Eldina 06.11.2026). 4.6.0 nije izdata kao tag — njene izmjene idu u 4.7.0
+**Verzija:** 4.8.0-beta.5 — probno izdanje: poboljšanja prije stabilne 4.8.0 (odluka Eldina 28.12.2026: „4.8.0 definitivno. Ako se može još unaprijediti, unaprijedi"), vidi „Rad programa na kasi". Prije: 4.8.0-beta.4 — adresa i port Tring Fiscal Servera kao postavka računara (ekran Test fiskalnog uređaja u aiERP-u; računari kolega štampaju preko mreže na jedan računar spojen na fiskalni uređaj — veleprodaja, Eldin 17.12.2026), ime računara u mreži ide na lokalnu IPv4 adresu. Prije: 4.8.0-beta.3 — popravljen postupak izdanja (JEDAN nacrt po tagu sa svim fajlovima obje platforme, provjera spiska prije objave, beta*.yml za beta kanal; 25.11.2026). Prije: 4.8.0-beta.2 — Electron 45 (umjesto 28, van podrške), baza kase na ugrađenom `node:sqlite` umjesto better-sqlite3 (izdanje nepotpuno: Mac fajlovi ostali u drugom nacrtu); 4.8.0-beta.1 — probno izdanje PLT-22/PLT-39 (bez admin prava, ažuriranje uz potvrdu, izdanje kroz nacrt i odobrenje; Eldin 24.11.2026); 4.7.0 (brend Vault aiERP — znak „Dvije trake", natpis VAULT; R73, odluka Eldina 06.11.2026). 4.6.0 nije izdata kao tag — njene izmjene idu u 4.7.0
 
 ## Server firme (v4.2.0) — adresa NIJE zakucana
 
@@ -14,8 +14,25 @@ Desktop aplikacija **Vault aiERP** — proizvod koji se prodaje i iznajmljuje fi
 - **Stara instalacija (4.1.x)** → od 4.6.0 (odluka 05.11.2026 (10)) ekran „Šifra firme" kao nova, uz napomenu da je aplikacija ažurirana; u zapisu ostaje samo `prelaz_sa`. Nema rezervne adrese nijedne firme u kodu (ranije tiho STT server + prenos localStorage — uklonjeno: prijava starog servera ne smije završiti na originu druge firme; `test/bez-http.test.js` drži da se adresa ne vrati). Trag stare verzije se hvata PRIJE nego Chromium otvori profil (on sam pravi „Local Storage" folder na startu).
 - **Pauzirana firma (4.6.0, odluka (9))** → `lib/pauza-firme.js`: server pauziranoj firmi upis vraća 423 `firma_pauzirana`, meni nosi `pauza`, ulaz `pauzirana: true`. Desktop provjerava (ping ako ga javi → meni → ulaz) pri učitavanju, svakih 5 min i poslije svakog 423, pamti `pauza` u `aierp-server.json` (važi i bez interneta) i tada NE prima novu prodaju: račun u offline red, naplata bez `racun_id` sa servera, stari put drajvera, nova smjena/primopredaja → poruka + sistemski dijalog. Pregled, zatvaranje smjene i red za sync rade; neposlan odštampan račun se ne briše (`redProred`).
 - Meni: **Aplikacija → Promijeni firmu…** i **Info o serveru** (s nazivom firme); offline ekran ima „Promijeni firmu". Na ekranu povezivanja „Nastavi na <naziv>" vraća na zapamćenu firmu, „Promijeni firmu" je briše (`server:zaboravi` — zapis ostaje bez adrese, da se računar ne prepozna kao 4.1.x).
-- IPC za izbor servera prima samo lokalne ekrane (`file://`) — web app sa servera ne smije mijenjati adresu. Prozor je zaključan na origin servera (`will-navigate`); eksterni linkovi idu u sistemski browser.
+- IPC za izbor servera prima samo lokalne ekrane (`file://`) — web app sa servera ne smije mijenjati adresu. Svi prozori (i oni koje otvori stranica) su zaključani na origin servera — `lib/granice-prozora.js`; vanjski linkovi (https, http, mailto, tel) idu u sistemski browser, ostale sheme nikud.
 - Razvoj: `STT_SERVER_URL` nadjačava sve; `AIERP_USER_DATA` daje odvojen profil (test prvog pokretanja).
+
+## Rad programa na kasi (4.8.0-beta.5, 28.12.2026)
+
+- **Naplate idu jedna po jedna** (`lib/fiskalni-most.js`, `redom`): dva brza poziva za isti `lokalni_uid` su do beta.4 oba stizala do uređaja. Oporavak ide istim redom. Račun koji čeka red je ODMAH na disku kao `priprema` (VEZA.11) — inače ga sinhronizacija pošalje serveru kao nefiskalizovan.
+- **Potvrda servera važi samo za stanje koje je serveru predato** (`lib/pos-kes.js`, `oznaciPoslan` + `predato`): ako je račun u međuvremenu otišao na uređaj, red ostaje neposlan i ide ponovo s brojem (server ga prepozna po `lokalni_uid`). Ne označavati `poslan` red u `priprema`/`salje_uredjaju` — to je put do druge štampe istog računa.
+- **Nova veza za svaku komandu uređaju** (`agent: false`): Node ≥ 19 čuva vezu; server koji obradi jedan zahtjev po vezi je u beta.2–beta.4 davao „možda odštampan" za svaki račun (VEZA.2). Ne vraćati zajednički agent.
+- **Veza nije uspostavljena → `nije_poslano`** → red `greska` (smije ponovo), ne `nepoznato`. Rok veze 8 s (`TRING_VEZA_MS`), rok štampe 35 s teče od uspostavljene veze.
+- **Uređaj koji dijeli više računara**: oporavak nikad sam ne pripisuje broj računu — potvrđuje voditelj. Zna se na tri načina: uređaj je na drugom računaru (`drajver.dijeljen()`), brojač raste i bez nas (`posKes.drugiStampaju()`, zadnjih 14 dana) ili je administrator to uključio (meni Aplikacija → „Na ovaj fiskalni uređaj štampaju i drugi računari", `dijeljen_uredjaj` u `aierp-server.json`). Granica: na računaru UZ uređaj se prije prvog miješanja to ne može prepoznati — u veleprodaji uključiti kvačicu.
+- **Jedna instanca po profilu** (`requestSingleInstanceLock`, poslije `setPath('userData')`); druga ne smije ni otvoriti pos-kes.db.
+- **Zatvaranje i „Instaliraj sada" čekaju štampu** (`lib/stampa-u-toku.js`). Nova komanda koja štampa ide kroz `stampaHandler`, ne `fiskalniHandler` (RAD.3). Od zahtjeva za zatvaranje nova štampa se odbija (`zaustavi`) kao „nedostupan"; ako korisnik ostane, `pustiStampu()`.
+- **„Pri zatvaranju aplikacije"**: electron-updater se prijavi na gašenje samo ako je `autoInstallOnAppQuit` uključen PRIJE kraja preuzimanja — zato `addQuitHandler()` poslije izbora (RAD.15). U beta.1–beta.4 taj izbor ne instalira ništa.
+- **Nesačuvan unos** (`beforeunload` stranice): X, „Zatvori" i F5 pitaju (`will-prevent-unload` u `ogradiProzor`). Pitanje je asinhrono — sinhroni dijalog zaustavlja i odgovor uređaja.
+- **Prozori**: stranica servera u novom prozoru dobija preload kao glavni (`vrstaProzora` → `server`) i ostaje samo na serveru; prazan/blob prozor za štampu nema preload. `will-redirect` ide istim pravilom kao `will-navigate`. F5 osvježava prozor u kojem je korisnik.
+- **Lokalna kasa bez prijavljenog radnika** se pušta čim se server javi (15 s) ili na F5; s prijavom bez interneta je obnavlja kasa.
+- **5xx sa servera firme** ide istim putem kao „nema veze" (`serverNedostupan` u main.js). **Pad ekrana**: sam se učita, poslije 3 pada u 5 min pita.
+- **Oštećena baza kase** se na pitanje preimenuje (`pos-kes-ostecena-*.db`), nikad ne briše. **Dnevnik**: `userData/dnevnik.txt` — nikad PIN, kupac ni stavke.
+- **Promjena firme** s neposlanim računima traži potvrdu (`lib/promjena-firme.js`): red na disku ne nosi adresu servera.
 
 ## Struktura foldera
 
@@ -28,6 +45,8 @@ stt-hr-electron/
 ├── offline.html          # „Nema veze sa serverom" + promjena adrese
 ├── fiskalni-drajver.js   # Tring TFS (lib/fiskalni/tring.js); adresa iz lib/fiskalni-postavke.js (zadano 127.0.0.1:8085)
 ├── lib/fiskalni-postavke.js  # adresa/port TFS-a po računaru (userData/fiskalni-uredjaj.json), nikad javna adresa (test/fiskalni-postavke.test.js)
+├── lib/fiskalni-veza.js  # zašto se TFS nije javio (poruke po uzroku) i je li uređaj na ovom računaru
+├── lib/{stampa-u-toku,pad-ekrana,granice-prozora,prozor,dnevnik,promjena-firme}.js  # rad programa na kasi (čist Node — test/rad-programa.test.js)
 ├── lib/pos-kes.js        # offline kasa (userData/pos-kes.db)
 ├── lib/sqlite.js         # baza kase: tanak omotač nad ugrađenim node:sqlite s API-jem better-sqlite3 (aplikacija i testovi)
 ├── lib/kasa-offline.js   # kasa bez interneta (4.4.0): keš radnje, offline prijava PIN-om, smjena na disku, tijeloSynca
@@ -110,7 +129,7 @@ Lokalna provjera pakovanja: `node scripts/izgradi.js --win --dir -c.npmRebuild=f
   posao `objavi` bi išao sam.
 - **Ažuriranje** (`lib/azuriranje.js`): `autoDownload = false`, `autoInstallOnAppQuit = false`. Nova verzija → „Nova verzija je
   dostupna — preuzmi i instaliraj?" (zadano „Ne sada"); preuzeto → „Instaliraj sada" / „Pri zatvaranju aplikacije" (zadano).
-  `install-update` iz web aplikacije ide kroz ista pitanja. U main.js nema `quitAndInstall` (test AZU.7).
+  `install-update` iz web aplikacije ide kroz ista pitanja. Provjera: 3 s poslije pokretanja i svakih 6 h kad je računar miran ≥ 3 min. U main.js nema `quitAndInstall` (test AZU.7).
 - **Beta kanal — fajlovi**: electron-updater na beta kanalu (`channel = 'beta'`, `allowPrerelease`) uzme najnovije objavljeno izdanje
   (i pre-release) i za njega PRVO traži `beta.yml` (Windows) / `beta-mac.yml` (Mac), a tek na grešku `latest*.yml`. electron-builder za
   GitHub pravi SAMO `latest*.yml` (`generateUpdatesFilesForAllChannels` za GitHub ne važi — izbačena), pa beta*.yml pravi posao `nacrt`

@@ -1,7 +1,7 @@
 ================================================================
   Vault aiERP — DESKTOP APLIKACIJA: INSTALACIJA I PRVO POKRETANJE
 ================================================================
-  Za verziju 4.2.0 i noviju | STT d.o.o. Sarajevo
+  Za verziju 4.8.0 i noviju | STT d.o.o. Sarajevo
 ================================================================
 
 KAKO RADI
@@ -61,7 +61,8 @@ interneta i pošalju se kad se veza vrati).
   4) AŽURIRANJE
 ================================================================
 
-Aplikacija pita prije svakog ažuriranja: "Nova verzija je dostupna —
+Provjerava pri pokretanju i svakih 6 sati, kad niko ne radi na
+računaru. Aplikacija pita prije svakog ažuriranja: "Nova verzija je dostupna —
 preuzmi i instaliraj?". Kad se preuzme, bira se "Instaliraj sada" ili
 "Pri zatvaranju aplikacije" (usred naplate izaberi ovo drugo).
 Ručno: Aplikacija -> Provjeri ažuriranja.
@@ -73,9 +74,8 @@ Aplikacija -> Probne verzije (beta).
 ================================================================
 
 - Traka "Ažuriraj aplikaciju": kasa je pokaže kad je na računaru
-  starija verzija od 4.3.0. Zatvori aplikaciju (ažuriranje se
-  instalira pri zatvaranju) ili je ponovo instaliraj — dok traka
-  stoji, kasa radi po starom.
+  starija verzija od 4.3.0. Instaliraj novu verziju (tačka 1) — dok
+  traka stoji, kasa radi po starom.
 - Svaki račun se PRVO upiše na disk računara, pa tek onda ide na
   fiskalni uređaj. Pad aplikacije ili nestanak struje ne briše
   prodaju, a računi bez interneta čekaju i pošalju se sami.
@@ -101,6 +101,31 @@ Aplikacija -> Probne verzije (beta).
   NE treba (i ne smije biti pokrenut) Tring Fiscal Server.
 - Dozvoljene su samo adrese u lokalnoj mreži, nikad javna adresa.
   Računaru s uređajem dodijeli stalnu IP adresu na ruteru.
+- Kad se uređaj ne javi, poruka kaže zašto: računar s uređajem je
+  ugašen, Tring Fiscal Server na njemu nije pokrenut ili računar s
+  tim imenom ne postoji u mreži.
+- Na računaru UZ KOJI JE UREĐAJ SPOJEN, ako na njega štampaju i drugi
+  računari: Aplikacija -> uključi "Na ovaj fiskalni uređaj štampaju i
+  drugi računari". U običnoj radnji ostaje isključeno.
+- "Možda odštampan" račun tada uvijek potvrđuje voditelj brojem s
+  trake: na isti uređaj štampaju i drugi.
+
+================================================================
+  VERZIJA 4.8.0 — ŠTA JE JOŠ NOVO
+================================================================
+
+- Program radi jednom: dupli klik na prečicu pokaže već otvoren
+  prozor.
+- Zatvaranje dok uređaj štampa: program sačeka odgovor uređaja pa
+  se sam zatvori. Ne gasi računar dok poruka stoji.
+- Zatvaranje i osvježavanje (F5) s nesačuvanim unosom prvo pitaju.
+- Nova verzija se instalira i kad izabereš "Pri zatvaranju
+  aplikacije" (u probnim 4.8.0-beta.1 do beta.4 taj izbor nije radio
+  - tamo izaberi "Instaliraj sada").
+- Dok se server ažurira, kasa radi kao bez interneta i sama se vrati.
+- Linkovi na isti server otvaraju se u programu, ne u pregledaču.
+- Program pamti veličinu prozora.
+- Promjena firme dok na računaru ima neposlanih računa traži potvrdu.
 
 ================================================================
   AKO NEŠTO NE RADI
@@ -111,15 +136,25 @@ Aplikacija -> Probne verzije (beta).
   na drugi server, klikni "Promijeni firmu".
 - Zaboravljen PIN: administrator ili voditelj ga resetuje na
   profilu radnika.
-- Adresa servera i verzija aplikacije: Aplikacija -> Info o serveru.
+- Adresa servera, verzija, adresa fiskalnog uređaja i broj računa koji
+  čekaju slanje: Aplikacija -> Info o serveru -> "Kopiraj podatke".
+- Kad nešto zapne, podršci pošalji dnevnik rada: Aplikacija -> Otvori
+  dnevnik rada (fajl dnevnik.txt; nema PIN-ova ni podataka o kupcima).
+- "Baza kase na ovom računaru je oštećena": izaberi "Nastavi s novom
+  bazom". Stara ostaje sačuvana. Prije "Fiskalizuj sve" uporedi zadnje
+  račune s trakom uređaja, da se nešto ne odštampa dvaput.
 
 ================================================================
-  NADOGRADNJA SA VERZIJE 4.1.x (samo STT)
+  NADOGRADNJA SA STARE VERZIJE
 ================================================================
 
-Računari sa verzijom 4.1.x sami pređu na https://app.aierp.ba pri
-prvom pokretanju verzije 4.2.0. Prijava, zapamćen pristupni kod i
-veza kiosk uređaja se prenesu — niko ništa ne upisuje.
+- Sa 4.2.0 i novije: firma, prijava i računi koji čekaju ostaju na
+  računaru. Najbolje je prije nadogradnje otvoriti kasu dok ima
+  interneta i sačekati da se svi računi pošalju.
+- Sa 4.1.x: aplikacija pri prvom pokretanju pita šifru firme (tačka 2).
+- Ako je stara verzija pokretana pod drugim (administratorskim)
+  Windows nalogom, njeni neposlani računi su kod tog naloga. Prije
+  nadogradnje je otvori pod tim nalogom i sačekaj da se računi pošalju.
 
 ================================================================
   ZA RAZVOJ
