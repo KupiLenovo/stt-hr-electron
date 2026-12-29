@@ -6,7 +6,8 @@
 //   ODL.9/10  poslije vraćanja baze na nulu ili promjene firme nova faktura je dobijala broj stare, bez štampe;
 //   ODL.22–33  četvrti pregled: čekanje po satu procesa, snimak dok uređaj još štampa, prored, račun poslan s drugog računara, ispravljen JIB,
 //   uređaj bez oznake, pun disk, zapis sklonjen dok je pitanje otvoreno, krivo prekucan broj na zamijenjenom uređaju,
-//   isto pitanje otvoreno na dva računara.
+//   isto pitanje otvoreno na dva računara;
+//   ODL.34–41  peti pregled: štampa samo računar koji je na serveru preuzeo slanje, broj koji server ne primi, pun disk prije slanja.
 'use strict';
 const { test, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
@@ -254,7 +255,8 @@ test('ODL.11 broj s trake, iznos, vrijeme i odgovor stranice', () => {
     for (const b of [100, 106, 0, -1, '', null, 'abc', 101.5]) assert.ok(O.greskaBroja(b, r), String(b));
     assert.equal(O.iznosTekst(123456789), '1.234.567,89 KM'); assert.equal(O.iznosTekst(5), '0,05 KM');
     assert.equal(O.kadTekst('2026-12-28 14:05:33'), '28.12.2026 u 14:05'); assert.equal(O.kadTekst(null), '');
-    assert.deepEqual(O.izAdrese('file:///x.html?a=1#broj=101'), { broj: 101 }); assert.deepEqual(O.izAdrese('file:///x.html#nije'), { nije: true });
+    assert.deepEqual(O.izAdrese('file:///x.html?a=1#broj=101'), { broj: 101 }); assert.deepEqual(O.izAdrese('file:///x.html#nije'), { nije: true, stampaj: true });
+    assert.deepEqual(O.izAdrese('file:///x.html#ne-stampaj'), { nije: true, stampaj: false });
     for (const h of ['#odustani', '', '#broj=', '#broj=1x']) assert.equal(O.izAdrese('file:///x.html' + h), null);
 });
 
@@ -275,7 +277,7 @@ test('ODL.12 prozor s pitanjem: jedan po jedan, bez mosta; gašenje programa odu
     assert.equal(prozori.length, 1, 'drugi čeka');
     const w = prozori[0];
     assert.equal(w.o.modal, true); assert.equal(w.o.parent, roditelj); assert.equal(w.o.webPreferences.sandbox, true); assert.equal(w.o.webPreferences.preload, undefined);
-    assert.deepEqual(w.q, { iznos: '5,00 KM', kad: '28.12.2026 u 14:05', vrsta: 'racun', od: '100', do: '101' });
+    assert.deepEqual(w.q, { iznos: '5,00 KM', kad: '28.12.2026 u 14:05', vrsta: 'racun', racunar: '', od: '100', do: '101' });
     assert.deepEqual(w.novi(), { action: 'deny' });
     w.w['did-navigate-in-page'](null, 'file:///x.html#broj=101');
     assert.deepEqual(await a, { broj: 101 });
@@ -517,29 +519,66 @@ test('ODL.25 prored: starost od zadnje promjene, bez odluke nikad, zadnja slanja
     assert.ok(red('vp:1'), 'pokušan prije 200 dana, odštampan danas'); assert.ok(red('N'), 'bez odluke'); assert.ok(red('vp:3'), 'zadnje slanje');
 });
 
-test('ODL.26 faktura koju je već slao drugi računar: prvo pitanje čovjeku, pa štampa samo ako na traci nije', async () => {
+/** Server i klijent uz veleprodajnu fakturu, kao moduli/prodaja/servis.js fiskalizovano i client-v2 lib/fiskalni-kasa.ts stampajVp: svako slanje ima
+ *  oznaku, a ranije slanje bez ishoda preuzima samo jedan računar. */
+function firma() {
+    let n = 0; const f = {};
+    const srv = {
+        f, prije_s: 300,
+        najavi(id, preuzmi) { const x = f[id] ??= {}; if (x.broj) throw new Error('vec_fiskalizovan'); if (x.kad && x.kad !== preuzmi) return { slanje: null, ranije: { kad: x.kad, prije_s: srv.prije_s } }; x.kad = `2026-12-28 14:05:${String(++n).padStart(2, '0')}.123`; return { slanje: x.kad, ranije: null }; },
+        nije(id, slanje) { if (f[id].kad === slanje) f[id].kad = null; },
+        async klik(most, id, jos = {}) {
+            let { slanje, ranije } = srv.najavi(id);
+            for (let i = 0; i < 5; i++) {
+                const r = await most.naplati({ ...faktura(id), ...(slanje ? { slanje } : {}), ...(ranije ? { mozda_odstampan: ranije } : {}), ...jos });
+                if (r.ishod !== 'najavi') {
+                    if (ranije ? r.nije_odstampan : ['greska', 'nedostupan'].includes(r.ishod)) srv.nije(id, ranije ? ranije.kad : slanje);
+                    if (r.uspjeh) f[id] = { broj: r.fiskalni_broj };
+                    return r;
+                }
+                ({ slanje, ranije } = srv.najavi(id, ranije ? ranije.kad : slanje));
+            }
+            return { ishod: 'zauzet' };
+        },
+    };
+    return srv;
+}
+/** Drugi računar iste firme: svoja baza kase, isti ili drugi uređaj. radi(fn) = sve u fn se dešava na njemu. */
+function drugiRacunar() {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'odluka-b-'));
+    const radi = async (fn) => { posKes.zatvori(); posKes.init(d); try { return await fn(); } finally { posKes.zatvori(); posKes.init(dir); } };
+    return { radi, kraj: () => fs.rmSync(d, { recursive: true, force: true }) };
+}
+
+test('ODL.26 faktura koju je već slao drugi računar: prvo pitanje čovjeku, a štampa tek kad ovaj računar preuzme slanje', async () => {
     const u = uredjaj(); u.bf = 105;   // drugi računar je 102–105 odštampao; ovaj o fakturi 12 nema zapis
     const pitano = []; let odluka = null;
     const most = napraviMost({ drajver: u.drajver, posKes, pitajOdluku: async (p) => { pitano.push(p); return odluka; } });
-    const f = (id, prije_s = 300) => ({ ...faktura(id), mozda_odstampan: { kad: '2026-12-28 14:05:33', prije_s } });
+    const f = (id, prije_s = 300) => ({ ...faktura(id), mozda_odstampan: { kad: '2026-12-28 14:05:33.250', prije_s } });
     const upravo = await most.naplati(f(12, 5));
-    assert.equal(upravo.ishod, 'blokirano'); assert.match(upravo.poruka, /upravo ide uređaju s drugog računara.*40 s/); assert.equal(pitano.length, 0);
+    assert.equal(upravo.ishod, 'blokirano'); assert.match(upravo.poruka, /upravo ide uređaju s drugog računara.*70 s/); assert.equal(pitano.length, 0);
     assert.equal((await most.naplati(f(12))).ishod, 'blokirano', 'odustao');
-    assert.equal(pitano[0].pokusaj_at, '2026-12-28 14:05:33'); assert.equal(pitano[0].iznos_fening, 500);
+    assert.equal(pitano[0].pokusaj_at, '2026-12-28 14:05:33.250'); assert.equal(pitano[0].iznos_fening, 500); assert.equal(pitano[0].drugi_racunar, true);
     odluka = { broj: 106 };
     assert.match((await most.naplati(f(12))).poruka, /Zadnji broj na uređaju je 105/);
+    odluka = { broj: 12 };
+    assert.match((await most.naplati(f(12))).poruka, /Broj 12 je mnogo manji od zadnjeg broja na uređaju \(105\).*upiši ga još jednom/, 'vjerovatno krivo prekucan');
     odluka = { broj: 103 };
     const r = await most.naplati(f(12));
     assert.equal(r.ishod, 'fiskalizovan'); assert.equal(r.fiskalni_broj, '103'); assert.equal(r.fiskalni_potvrda, 'voditelj');
+    assert.equal(r.fiskalni_datum, '2026-12-28'); assert.equal(r.fiskalni_vrijeme, '14:05:33');
     assert.equal(u.traka.length, 0);
     const pitanja = pitano.length;
     assert.equal((await most.naplati(f(12))).fiskalni_broj, '103'); assert.equal(pitano.length, pitanja, 'svoj zapis ne traži pitanje');
-    odluka = { nije: true };
-    const [a, b] = await Promise.all([most.naplati(f(13)), most.naplati(f(13))]);
+    odluka = { nije: true, stampaj: true };
+    const nije = await most.naplati(f(13));
+    assert.equal(nije.ishod, 'najavi'); assert.equal(u.traka.length, 0, 'odgovor čovjeka još nije dozvola: slanje je možda upravo preuzeo drugi računar'); assert.equal(red('vp:13'), null);
+    const ide = { ...faktura(13), slanje: '2026-12-28 14:09:01.007' };
+    const [a, b] = await Promise.all([most.naplati(ide), most.naplati(ide)]);
     assert.equal(a.fiskalni_broj, '106'); assert.equal(b.fiskalni_broj, '106');
     assert.equal(u.traka.length, 1, 'odštampan jednom i na dupli klik');
     const zapis = JSON.parse(red('vp:13').payload);
-    assert.equal('mozda_odstampan' in zapis || 'ista_baza' in zapis, false);
+    assert.equal(zapis.slanje, ide.slanje); assert.equal('mozda_odstampan' in zapis || 'ista_baza' in zapis || 'primljeno' in zapis, false);
     const bezPitanja = napraviMost({ drajver: u.drajver, posKes });
     assert.equal((await bezPitanja.naplati(f(14))).ishod, 'blokirano'); assert.equal(u.traka.length, 1);
 });
@@ -646,14 +685,147 @@ test('ODL.32 račun koji nije odštampan (brojač isti) server prima i kad ga je
     assert.equal(s.fiskalni_status, 'greska'); assert.equal(s.fiskalni_potvrda, 'brojac', 'iz „nepoznato" server traži izvor potvrde');
 });
 
-test('ODL.33 isto pitanje otvoreno na dva računara: kad drugi u međuvremenu odštampa, odgovor „nije" ovdje više ne štampa', async () => {
-    const u = uredjaj(); let pitano = 0; let drugi = () => { u.bf++; };
-    const most = napraviMost({ drajver: u.drajver, posKes, pitajOdluku: async () => { pitano++; drugi(); return { nije: true }; } });
-    const f = { ...faktura(21), mozda_odstampan: { kad: '2026-12-28 14:05:33', prije_s: 300 } };
-    const r = await most.naplati(f);
-    assert.equal(r.ishod, 'blokirano'); assert.match(r.poruka, /uređaj je štampao/); assert.equal(u.traka.length, 0);
-    drugi = () => { u.drajver.stari = u.drajver.osnovneInformacije; u.drajver.osnovneInformacije = async () => { throw new Error('nema veze'); }; };
-    assert.match((await most.naplati(f)).poruka, /se sada ne javlja/); assert.equal(u.traka.length, 0);
-    u.drajver.osnovneInformacije = u.drajver.stari; drugi = () => {};
-    assert.equal((await most.naplati(f)).ishod, 'fiskalizovan'); assert.equal(pitano, 3); assert.equal(u.traka.length, 1);
+test('ODL.33 isto pitanje otvoreno na dva računara, oba kažu „nije odštampan": štampa samo onaj koji je na serveru preuzeo slanje', async () => {
+    const u = uredjaj(); const srv = firma(); const B = drugiRacunar(); let pitano = 0;
+    srv.najavi(21);   // treći računar je slao i ugasio se
+    const mostB = napraviMost({ drajver: u.drajver, posKes, pitajOdluku: async () => { pitano++; return { nije: true, stampaj: true }; } });
+    // dok čovjek na A gleda traku, na B je već odgovoreno i odštampano
+    const mostA = napraviMost({ drajver: u.drajver, posKes, pitajOdluku: async (p) => { pitano++; if (pitano === 1) await B.radi(async () => { const r = await srv.klik(mostB, 21); assert.equal(r.fiskalni_broj, '101'); srv.f[21] = { kad: '2026-12-28 14:20:00.000' }; }); return { nije: true, stampaj: true }; } });
+    srv.prije_s = 300;
+    const prvi = mostA.naplati.bind(mostA);
+    mostA.naplati = async (p) => { const r = await prvi(p); srv.prije_s = 2; return r; };   // B je slao maloprije
+    const r = await srv.klik(mostA, 21);
+    assert.equal(r.ishod, 'blokirano'); assert.match(r.poruka, /upravo ide uređaju s drugog računara/); assert.equal(u.traka.length, 1);
+    B.kraj();
+});
+
+test('ODL.34 slao A bez odgovora, pa B: A po svom starom zapisu ne štampa, nego pita za zadnje slanje — i kad su im uređaji različiti', async () => {
+    for (const dvaUredjaja of [false, true]) {
+        const id = dvaUredjaja ? 32 : 31;
+        const ua = uredjaj(); const ub = dvaUredjaja ? uredjaj() : ua; const srv = firma(); const B = drugiRacunar();
+        const pitano = []; let odluka = null;
+        const pitajOdluku = async (p) => { pitano.push(p); return odluka; };
+        const mostA = napraviMost({ drajver: ua.drajver, posKes, dijeliSeUredjaj: () => true, pitajOdluku });
+        const mostB = napraviMost({ drajver: ub.drajver, posKes, dijeliSeUredjaj: () => true, pitajOdluku });
+        // A pošalje, veza pukne prije uređaja: na traci ga nema
+        const stari = ua.drajver.fiskalizuj; ua.drajver.fiskalizuj = async () => ({ uspjeh: false, veza_pukla: true, raw: '', greska: { poruka: 'istek' } });
+        assert.equal((await srv.klik(mostA, id)).ishod, 'nepoznato'); ua.drajver.fiskalizuj = stari; prosloVrijeme();
+        // B: čovjek kaže da ga nema, B odštampa, ali odgovor uređaja ne stigne
+        odluka = { nije: true, stampaj: true }; ub.odgovor = 'istek';
+        await B.radi(async () => assert.equal((await srv.klik(mostB, id)).ishod, 'nepoznato'));
+        assert.equal(ub.traka.length, 1); ub.odgovor = 'ok'; prosloVrijeme();
+        // A opet: pitanje je o slanju s B, i samo jedno
+        pitano.length = 0; odluka = null;
+        assert.equal((await srv.klik(mostA, id)).ishod, 'blokirano');
+        assert.equal(pitano.length, 1); assert.equal(pitano[0].drugi_racunar, true); assert.equal(pitano[0].pokusaj_at, srv.f[id].kad);
+        assert.equal(ua.traka.length + (dvaUredjaja ? ub.traka.length : 0), 1, 'jedna faktura, jedan fiskalni račun');
+        // „nije odštampan" za to slanje važi i za stari zapis: drugo pitanje se ne postavlja
+        pitano.length = 0; odluka = { nije: true, stampaj: true };
+        assert.equal((await srv.klik(mostA, id)).ishod, 'fiskalizovan'); assert.equal(pitano.length, 1);
+        B.kraj();
+    }
+});
+
+test('ODL.35 svoje slanje: brojač odluči bez pitanja, a zapis „nije odštampan" za koji server ne zna ne traži ni pitanje ni čekanje', async () => {
+    const u = uredjaj(); const srv = firma(); let pitano = 0;
+    const most = napraviMost({ drajver: u.drajver, posKes, pitajOdluku: async () => { pitano++; return null; } });
+    const stari = u.drajver.fiskalizuj; u.drajver.fiskalizuj = async () => ({ uspjeh: false, veza_pukla: true, raw: '', greska: { poruka: 'istek' } });
+    await srv.klik(most, 41); u.drajver.fiskalizuj = stari;
+    srv.prije_s = 3;
+    assert.match((await srv.klik(most, 41)).poruka, /možda još štampa/, 'svoj račun: 45 s po satu ovog računara');
+    prosloVrijeme();
+    const r = await srv.klik(most, 41);
+    assert.equal(r.fiskalni_broj, '101'); assert.equal(pitano, 0); assert.equal(u.traka.length, 1);
+    // uređaj odbije, a poruka „greska" ne stigne do servera
+    const nije = srv.nije; srv.nije = () => {}; u.drajver.fiskalizuj = async () => ({ uspjeh: false, raw: '<VrstaOdgovora>Greska</VrstaOdgovora>', greska: { poruka: 'nema papira' } });
+    assert.equal((await srv.klik(most, 42)).ishod, 'greska'); srv.nije = nije; u.drajver.fiskalizuj = stari;
+    assert.equal((await srv.klik(most, 42)).fiskalni_broj, '102'); assert.equal(pitano, 0);
+});
+
+test('ODL.36 najava koja je predugo čekala u redu ne štampa nego se obnovi; dok čeka ne ostaje trag da je račun poslan', async () => {
+    const u = uredjaj(); const srv = firma();
+    const most = napraviMost({ drajver: u.drajver, posKes });
+    let ceka = true; u.prije = async () => { if (ceka) { ceka = false; pomakSata += 20000; } };   // račun ispred je na uređaju 20 s
+    const slanja = []; const naplati = most.naplati; most.naplati = (p, o) => { if (p.slanje) slanja.push(p.slanje); return naplati(p, o); };
+    const [, r] = await Promise.all([naplati(faktura(50)), srv.klik(most, 51)]);
+    assert.equal(r.fiskalni_broj, '102'); assert.equal(slanja.length, 2, 'prva najava je istekla'); assert.notEqual(slanja[0], slanja[1]);
+    // uređaj sporo odgovori i na čitanje brojača: provjera je neposredno pred slanje
+    const info = u.drajver.osnovneInformacije; u.drajver.osnovneInformacije = async () => { pomakSata += 20000; return info(); };
+    const spor = await naplati({ ...faktura(52), slanje: 'x' });
+    assert.equal(spor.ishod, 'najavi'); assert.equal(u.traka.length, 2); assert.equal(red('vp:52').stanje, 'greska');
+    assert.equal((await naplati({ ...faktura(53), slanje: 'y' }, { primljeno: sat() - 16000 })).ishod, 'najavi', 'računa se od kad je poziv stigao programu');
+});
+
+test('ODL.37 „nije odštampan, ne štampaj ga sada": ništa ne ide na uređaj, a server sazna da ga nema — za svoj i za tuđi račun', async () => {
+    const u = uredjaj(); const srv = firma(); let odluka = { nije: true, stampaj: false };
+    const most = napraviMost({ drajver: u.drajver, posKes, dijeliSeUredjaj: () => true, pitajOdluku: async () => odluka });
+    srv.najavi(61);
+    const tudji = await srv.klik(most, 61);
+    assert.equal(tudji.ishod, 'greska'); assert.equal(tudji.nije_odstampan, true); assert.match(tudji.poruka, /nije odštampan/); assert.equal(srv.f[61].kad, null);
+    const stari = u.drajver.fiskalizuj; u.drajver.fiskalizuj = async () => ({ uspjeh: false, veza_pukla: true, raw: '', greska: { poruka: 'istek' } });
+    await srv.klik(most, 62); u.drajver.fiskalizuj = stari; prosloVrijeme();
+    await most.naplati(prodaja('P62'));   // iza njega je štampano, pa brojač ne odlučuje
+    const svoj = await srv.klik(most, 62);
+    assert.equal(svoj.nije_odstampan, true); assert.equal(srv.f[62].kad, null); assert.equal(red('vp:62').stanje, 'greska');
+    assert.equal(u.traka.length, 1);
+    odluka = null;
+    assert.equal((await srv.klik(most, 62)).fiskalni_broj, '102', 'poslije ispravke ide kao i svaka druga');
+});
+
+test('ODL.38 server ne primi broj jer ga ima drugi račun: broj se zaboravi i pita se ponovo; broj s uređaja i broj koji je server primio ostaju', async () => {
+    const u = uredjaj(); const srv = firma(); const pitano = []; let odluka = null;
+    const pitajOdluku = async (p) => { pitano.push(p); return odluka; };
+    // broj koji je dao brojač: isti bi dao opet, pa sljedeći put odlučuje čovjek
+    const sam = napraviMost({ drajver: u.drajver, posKes, pitajOdluku });
+    u.odgovor = 'istek'; await srv.klik(sam, 72); const kad2 = srv.f[72].kad; u.odgovor = 'ok'; prosloVrijeme();
+    assert.equal((await srv.klik(sam, 72)).fiskalni_potvrda, 'brojac'); srv.f[72] = { kad: kad2 };   // server: fiskalni_broj_postoji
+    assert.deepEqual(await sam.brojOdbijen({ lokalni_uid: 'vp:72', fiskalni_broj: '101' }), { ok: true });
+    assert.equal((await srv.klik(sam, 72)).ishod, 'blokirano'); assert.equal(pitano.length, 1);
+    assert.equal((await srv.klik(sam, 73)).fiskalni_broj, '102');
+    assert.equal((await sam.brojOdbijen({ lokalni_uid: 'vp:73', fiskalni_broj: '102' })).ok, false, 'taj broj je dao uređaj');
+    assert.equal((await sam.brojOdbijen(null)).ok, false);
+    // broj koji je čovjek krivo prekucao
+    const most = napraviMost({ drajver: u.drajver, posKes, dijeliSeUredjaj: () => true, pitajOdluku });
+    u.odgovor = 'istek'; await srv.klik(most, 71); const kad = srv.f[71].kad; u.odgovor = 'ok'; prosloVrijeme(); u.bf = 108;
+    odluka = { broj: 106 };
+    assert.equal((await srv.klik(most, 71)).fiskalni_broj, '106'); srv.f[71] = { kad };
+    assert.equal((await most.brojOdbijen({ lokalni_uid: 'vp:71', fiskalni_broj: '999' })).ok, false);
+    assert.equal((await most.brojOdbijen({ lokalni_uid: 'vp:71', fiskalni_broj: '106' })).ok, true);
+    pitano.length = 0; odluka = { broj: 103 };
+    assert.equal((await srv.klik(most, 71)).fiskalni_broj, '103'); assert.equal(pitano.length, 1); assert.equal(u.traka.length, 3);
+});
+
+test('ODL.39 pun disk prije slanja: faktura javi običnu grešku (server smije zapisati da nije poslana), a na uređaj ne ide ništa', async () => {
+    const u = uredjaj();
+    for (const gdje of ['pripremiNaplatu', 'oznaciSaljeUredjaju']) {
+        const pun = { ...posKes, [gdje]: () => { throw new Error('database or disk is full'); } };
+        const most = napraviMost({ drajver: u.drajver, posKes: pun });
+        const r = await most.naplati({ ...faktura(81), slanje: 'k' });
+        assert.equal(r.ishod, 'greska', gdje); assert.match(r.greska.poruka, /ne može pisati na disk/);
+        await assert.rejects(most.naplati(prodaja('P81')), /disk is full/, 'prodaju kasa rješava sama (greška poziva, kao i do sada)');
+    }
+    assert.equal(u.traka.length, 0);
+});
+
+test('ODL.40 otvoreno slanje preuzeto uz stari zapis bez odluke: kad čovjek odustane, sljedeći klik je i dalje svoj račun (bez čekanja na „drugi računar")', async () => {
+    const u = uredjaj(); const srv = firma(); const pitano = [];
+    const most = napraviMost({ drajver: u.drajver, posKes, dijeliSeUredjaj: () => true, pitajOdluku: async (p) => { pitano.push(p); return null; } });
+    u.odgovor = 'istek'; await srv.klik(most, 91); u.odgovor = 'ok'; prosloVrijeme();
+    srv.f[91].kad = null;   // na drugom računaru je zapisano da nije odštampan
+    srv.prije_s = 2;
+    assert.equal((await srv.klik(most, 91)).ishod, 'blokirano'); assert.equal((await srv.klik(most, 91)).ishod, 'blokirano');
+    assert.equal(pitano.length, 2); assert.ok(pitano.every((p) => !p.drugi_racunar)); assert.equal(u.traka.length, 1);
+});
+
+test('ODL.41 promjena firme: zapisi se sklone i vrate zajedno ili nikako', async () => {
+    const u = uredjaj(); const most = napraviMost({ drajver: u.drajver, posKes });
+    await most.naplati(faktura(5));
+    posKes.zamijeniFirmu('https://a', 'https://b'); assert.equal(red('vp:5'), null);
+    await most.naplati(faktura(5, 900));
+    const db = posKes.baza();
+    db.exec("CREATE TRIGGER pad BEFORE UPDATE ON queue_racun WHEN NEW.lokalni_uid='vp:5' BEGIN SELECT RAISE(FAIL, 'pun disk'); END");
+    assert.throws(() => posKes.zamijeniFirmu('https://b', 'https://a'), /pun disk/);
+    assert.equal(red('vp:5').iznos_fening, 900, 'ni jedan zapis nije pomjeren');
+    db.exec('DROP TRIGGER pad');
+    assert.deepEqual(posKes.zamijeniFirmu('https://b', 'https://a'), { sklonjeno: 1, vraceno: 1 }); assert.equal(red('vp:5').iznos_fening, 500);
 });

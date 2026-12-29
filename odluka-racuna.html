@@ -27,11 +27,12 @@
 <body>
 <form id="f">
   <h1 id="naslov"></h1>
-  <p>Uređaj nije odgovorio, pa se ne zna je li odštampan. Pogledaj traku uređaja. Odluku potvrđuje voditelj.</p>
+  <p id="opis">Uređaj nije odgovorio, pa se ne zna je li odštampan. Pogledaj traku uređaja. Odluku potvrđuje voditelj.</p>
   <label class="izbor"><input type="radio" name="o" value="broj"> <b>Odštampan je</b>
     <span class="broj"><span>Broj s trake:</span><input id="broj" inputmode="numeric" maxlength="9" autocomplete="off"></span>
     <span class="pomoc" id="raspon"></span></label>
   <label class="izbor"><input type="radio" name="o" value="nije"> <b>Nije odštampan</b>, štampaj ga sada</label>
+  <label class="izbor"><input type="radio" name="o" value="ne-stampaj"> <b>Nije odštampan</b>, ne štampaj ga sada (npr. treba ga prvo ispraviti)</label>
   <div id="greska" role="alert"></div>
   <div class="dugmad"><button type="button" id="odustani">Odustani</button><button class="glavno" id="potvrdi" disabled>Potvrdi</button></div>
 </form>
@@ -41,6 +42,7 @@
   var od = q.get('od') ? Number(q.get('od')) : null;
   var zadnji = q.get('do') ? Number(q.get('do')) : null;
   el('naslov').textContent = (q.get('vrsta') === 'povrat' ? 'Povrat od ' : 'Račun od ') + (q.get('iznos') || '') + (q.get('kad') ? ', poslan ' + q.get('kad') : '');
+  if (q.get('racunar') === 'drugi') el('opis').textContent = 'Poslan je s drugog računara, a ishod nije javljen, pa se ne zna je li odštampan. Pogledaj traku uređaja na koji je poslan. Ako je odštampan na nekom drugom uređaju, ovdje odustani i broj upiši na računaru uz taj uređaj. Odluku potvrđuje voditelj.';
   if (zadnji === null && od !== null) el('raspon').textContent = 'Broj je veći od ' + od + '.';
   if (zadnji !== null) el('raspon').textContent = od !== null && zadnji > od + 1 ? 'Broj je između ' + (od + 1) + ' i ' + zadnji + '.' : 'Zadnji broj na uređaju je ' + zadnji + '.';
   var izbor = function () { var r = document.querySelector('input[name=o]:checked'); return r ? r.value : null; };
@@ -61,7 +63,7 @@
     e.preventDefault();
     var g = greska();
     el('greska').textContent = g;
-    if (!g && izbor()) location.hash = izbor() === 'broj' ? 'broj=' + Number(el('broj').value.trim()) : 'nije';
+    if (!g && izbor()) location.hash = izbor() === 'broj' ? 'broj=' + Number(el('broj').value.trim()) : izbor();
   });
 </script>
 </body>

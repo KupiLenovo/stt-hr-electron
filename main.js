@@ -230,7 +230,7 @@ ipcMain.handle('server:povezi', async (e, unos) => {
     }
     if (dosadasnja && dosadasnja !== n.url) {
         if (stampa.uToku()) return { ok: false, poruka: 'Fiskalni uređaj još radi na računu. Sačekaj da završi (ili odgovori na pitanje o računu), pa pokušaj ponovo.' };
-        try { if (!istaBaza) { if (!fiskalniMost.sveUpisano()) throw new Error('rezultat zadnjeg računa još nije na disku'); posKes.skloniFirmu(dosadasnja); posKes.vratiFirmu(n.url); } } catch (e) {
+        try { if (!istaBaza) { if (!fiskalniMost.sveUpisano()) throw new Error('rezultat zadnjeg računa još nije na disku'); posKes.zamijeniFirmu(dosadasnja, n.url); } } catch (e) {
             dnevnik.upisi('Promjena firme: zapisi računa nisu sklonjeni', poruka(e));
             return { ok: false, poruka: 'Firma nije promijenjena: zapisi računa dosadašnje firme se nisu mogli skloniti. Ponovo pokreni program pa pokušaj opet.' };
         }
@@ -577,14 +577,16 @@ const uredjajSeDijeli = () => konfiguracija().dijeljen_uredjaj === true;
 const pitanjeRacuna = require('./lib/odluka-racuna').napraviPitanje({ BrowserWindow, roditelj: () => BrowserWindow.getFocusedWindow() || mainWindow, stranica: path.join(__dirname, 'odluka-racuna.html') });
 const fiskalniMost = napraviMost({ drajver: fiskalni, posKes, dijeliSeUredjaj: uredjajSeDijeli, pitajOdluku: async (r) => {
     const o = await pitanjeRacuna.pitaj(r);
-    dnevnik.upisi('Račun bez odgovora uređaja', `${r.lokalni_uid}: ${!o ? 'bez odluke' : o.nije ? 'nije odštampan, ide ponovo' : `broj s trake ${o.broj}`}`);
+    dnevnik.upisi('Račun bez odgovora uređaja', `${r.lokalni_uid}: ${!o ? 'bez odluke' : o.nije ? `nije odštampan, ${o.stampaj === false ? 'ne štampa se sada' : 'ide ponovo'}` : `broj s trake ${o.broj}`}`);
     return o;
 } });
 // MAL-20: offline sesija smije samo prodaju i smjenu — povrat (reklamirani račun) na uređaj ne ide dok radnik nije prijavljen na serveru
-const OFFLINE_POVRAT = { uspjeh: false, status: 'greska', greska: { kod: 'offline_samo_prodaja', poruka: 'Bez interneta kasa radi samo prodaju i smjenu — povrat i storno idu kad se veza vrati.' } };
+const PORUKA_OFFLINE_POVRAT = 'Bez interneta kasa radi samo prodaju i smjenu — povrat i storno idu kad se veza vrati.';
+const OFFLINE_POVRAT = { uspjeh: false, ishod: 'nedostupan', status: 'greska', poruka: PORUKA_OFFLINE_POVRAT, greska: { kod: 'offline_samo_prodaja', poruka: PORUKA_OFFLINE_POVRAT } };
 // F8: pauzirana firma — naplata bez računa sa servera (offline) ne ide uređaju; račun koji je server upisao (racun_id) znači da firma
 // radi (server je sudac) → štampa se, a stanje pauze se odmah provjerava ponovo
 async function naplatiUzPauzu(p) {
+    const primljeno = performance.now();   // najava slanja važi 15 s od ovog trenutka (lib/fiskalni-most.js)
     const pauza = trenutnaPauza();
     if (pauza) {
         const b = pauzaFirme.blokadaNaplate(pauza, p, p && p.lokalni_uid ? posKes.redRacuna(p.lokalni_uid) : null);
@@ -593,12 +595,13 @@ async function naplatiUzPauzu(p) {
     }
     // Umjesto uređaja bi odgovorio zapis s ovog računara, a vodi se po broju iz baze firme: možda je baza upravo vraćena na nulu (to se inače
     // provjerava tek svakih 5 min). Kad server potvrdi da je ista, isti broj zapisa je ista faktura.
-    if (!fiskalniMost.trebaProvjeruBaze(p)) return fiskalniMost.naplati(p);
+    if (!fiskalniMost.trebaProvjeruBaze(p)) return fiskalniMost.naplati(p, { primljeno });
     const od = performance.now();
     await osvjeziPauzu();
-    return fiskalniMost.naplati(p, { istaBaza: bazaJavljena >= od });
+    return fiskalniMost.naplati(p, { istaBaza: bazaJavljena >= od, primljeno });
 }
 ipcMain.handle('fiskalni:naplati', stampaHandler((p) => ((p && p.tip === 'reklamirani' && !kasaOffline.dozvoljeno(offlineSesija, 'povrat')) ? OFFLINE_POVRAT : naplatiUzPauzu(p))));
+ipcMain.handle('fiskalni:broj-odbijen', fiskalniHandler((a) => fiskalniMost.brojOdbijen(a)));
 ipcMain.handle('fiskalni:duplikat', stampaHandler((a) => fiskalniMost.duplikat(a)));
 ipcMain.handle('fiskalni:periodicni', stampaHandler((a) => fiskalniMost.periodicni(a)));
 ipcMain.handle('fiskalni:rezim', fiskalniHandler(() => fiskalniMost.provjeriRezim()));
@@ -692,7 +695,10 @@ function provjeriBezOdgovora(provjeri = null) {
     (provjeri || (() => fiskalniMost.oporaviRedove()))().then((r) => {
         if (r.provjereno || (r.nedostupno && provjeri)) dnevnik.upisi('Računi bez odgovora uređaja', JSON.stringify(r));
         if (r.cekaju || r.nedostupno) setTimeout(() => { if (posKes.spreman() && !gasiProgram) provjeriBezOdgovora(); }, r.nedostupno ? 5 * 60 * 1000 : 46 * 1000);
-    }).catch((e) => dnevnik.upisi('Provjera računa bez odgovora uređaja nije uspjela', poruka(e)));
+    }).catch((e) => {
+        dnevnik.upisi('Provjera računa bez odgovora uređaja nije uspjela', poruka(e));
+        setTimeout(() => { if (posKes.spreman() && !gasiProgram) provjeriBezOdgovora(); }, 5 * 60 * 1000);   // npr. pun disk: računi i dalje čekaju
+    });
 }
 function otvoriBazuKase() {
     try {

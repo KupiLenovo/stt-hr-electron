@@ -345,20 +345,24 @@ test('RAD.26 baza firme vraćena na nulu: kasa to sazna iz /api/ping i skloni st
     assert.match(blok, /Date\.now\(\) - satServera[\s\S]*posKes\.skloniStaruBazu\(nastala \+ razlika - 10 \* 60000\)[\s\S]*writeFileSync/, 'sat kase koji kasni ne sklanja važeće zapise; datum baze se pamti tek poslije sklanjanja');
     assert.match(blok, /!fiskalniMost\.sveUpisano\(\)\) return 0;/, 'rezultat koji još nije na disku pripada staroj bazi');
     // zapis bi odgovorio umjesto uređaja → prvo pitanje serveru; ispravljen JIB prolazi samo kad je server upravo potvrdio istu bazu
-    assert.match(main, /if \(!fiskalniMost\.trebaProvjeruBaze\(p\)\) return fiskalniMost\.naplati\(p\);\s*const od = performance\.now\(\);\s*await osvjeziPauzu\(\);\s*return fiskalniMost\.naplati\(p, \{ istaBaza: bazaJavljena >= od \}\);/);
+    assert.match(main, /if \(!fiskalniMost\.trebaProvjeruBaze\(p\)\) return fiskalniMost\.naplati\(p, \{ primljeno \}\);\s*const od = performance\.now\(\);\s*await osvjeziPauzu\(\);\s*return fiskalniMost\.naplati\(p, \{ istaBaza: bazaJavljena >= od, primljeno \}\);/);
+    assert.match(main, /async function naplatiUzPauzu\(p\) \{\s*const primljeno = performance\.now\(\);/, 'najava slanja stari i dok se čeka provjera baze');
     assert.match(main, /provjeriBazuFirme\(json,[^\n]*json\.baza_od === konfiguracija\(\)\.baza_od\) bazaJavljena = performance\.now\(\);/);
 });
 test('RAD.31 promjena firme: ne dok uređaj radi, i ne ako se zapisi dosadašnje ne mogu skloniti', () => {
     const blok = main.slice(main.indexOf("ipcMain.handle('server:povezi'"), main.indexOf("ipcMain.handle('server:zaboravi'"));
-    const uradi = blok.indexOf('posKes.skloniFirmu(dosadasnja)');
+    const uradi = blok.indexOf('posKes.zamijeniFirmu(dosadasnja, n.url)');
     const zauzet = blok.indexOf('if (stampa.uToku()) return { ok: false');
     assert.ok(zauzet > 0 && zauzet < uradi, 'uređaj radi (ili je pitanje o računu otvoreno) → firma ostaje');
-    assert.match(blok, /if \(!istaBaza\) \{ if \(!fiskalniMost\.sveUpisano\(\)\) throw [^;]+; posKes\.skloniFirmu\(dosadasnja\); posKes\.vratiFirmu\(n\.url\); \} \} catch \(e\) \{\s*dnevnik\.upisi\([^\n]+\);\s*return \{ ok: false,/);
+    assert.match(blok, /if \(!istaBaza\) \{ if \(!fiskalniMost\.sveUpisano\(\)\) throw [^;]+; posKes\.zamijeniFirmu\(dosadasnja, n\.url\); \} \} catch \(e\) \{\s*dnevnik\.upisi\([^\n]+\);\s*return \{ ok: false,/);
     assert.ok(uradi < blok.indexOf('snimiAdresu(n.url'), 'adresa se pamti tek poslije toga');
 });
 test('RAD.32 poslije pokretanja se račun bez odgovora provjeri još jednom, kad uređaj sigurno završi', () => {
     const blok = main.slice(main.indexOf('function provjeriBezOdgovora('), main.indexOf('function otvoriBazuKase('));
     assert.match(blok, /if \(r\.cekaju \|\| r\.nedostupno\) setTimeout\([\s\S]*provjeriBezOdgovora\(\);[\s\S]*46 \* 1000\)/);
+    assert.match(blok, /\.catch\(\(e\) => \{[\s\S]*setTimeout\([^\n]*provjeriBezOdgovora\(\);[^\n]*5 \* 60 \* 1000\)/, 'greška (pun disk) ne prekida provjere');
+    assert.match(main, /ipcMain\.handle\('fiskalni:broj-odbijen', fiskalniHandler\(\(a\) => fiskalniMost\.brojOdbijen\(a\)\)\);/);
+    assert.match(main, /const OFFLINE_POVRAT = \{ uspjeh: false, ishod: 'nedostupan'/, 'ništa nije poslano, i server to smije zapisati');
     assert.match(main, /provjeriBezOdgovora\(\(\) => fiskalniMost\.pokretanje\(\)\);/);
 });
 test('RAD.27 kolačić prijave: današnje ime sa servera i staro; token samo za novi PIN ili drugi faktor nije prijava', () => {
@@ -413,7 +417,7 @@ test('RAD.30 promjena adrese kad server ne javlja bazu: čovjek kaže je li ista
     assert.deepEqual(p.buttons, ['Odustani', 'Druga firma', 'Ista firma, nova adresa']); assert.equal(p.defaultId, 0); assert.equal(p.cancelId, 0);
     assert.match(p.detail, /firme ABC/);
     for (const jos of [{ zapisa: 0 }, { nova: A }, { stara: null }]) assert.equal(pitanjeOBazi({ stara: A, nova: B, zapisa: 3, ...jos }), null);
-    const blok = main.slice(main.indexOf('const zapamcena = konfiguracija().baza_od;'), main.indexOf('posKes.skloniFirmu(dosadasnja)'));
+    const blok = main.slice(main.indexOf('const zapamcena = konfiguracija().baza_od;'), main.indexOf('posKes.zamijeniFirmu(dosadasnja, n.url)'));
     assert.match(blok, /zapamcena && ping\.baza_od \? zapamcena === ping\.baza_od : !!pitanje/, 'kad server javlja bazu, ne pita se');
     assert.match(blok, /o\.response === 0\) return \{ ok: false/); assert.match(blok, /istaBaza = o\.response === 2;/);
 });
