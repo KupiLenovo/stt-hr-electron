@@ -114,7 +114,7 @@ function javiPauzu(vrsta = 'prodaja', { uvijek = false } = {}) {
 // Zapisi nose vrijeme sata ovog računara, a baza_od sat servera: razlika se uzme iz zaglavlja odgovora (sat kase zna kasniti i sat vremena).
 function provjeriBazuFirme(ping, satServera) {
     const nastala = Date.parse((ping && ping.ok === true && ping.baza_od) || '');
-    if (!Number.isFinite(nastala) || !posKes.spreman() || konfiguracija().baza_od === ping.baza_od) return 0;
+    if (!Number.isFinite(nastala) || !posKes.spreman() || konfiguracija().baza_od === ping.baza_od || !fiskalniMost.sveUpisano()) return 0;
     const razlika = Number.isFinite(satServera) ? Date.now() - satServera : 0;
     const n = posKes.skloniStaruBazu(nastala + razlika - 10 * 60000);   // satovi se ne poklapaju u minutu
     // tek poslije sklanjanja: ako se program ugasi između, sljedeća provjera to ponovi
@@ -122,6 +122,7 @@ function provjeriBazuFirme(ping, satServera) {
     if (n) dnevnik.upisi('Baza firme je nova — zapisi računa iz prethodne baze su sklonjeni', String(n));
     return n;
 }
+let bazaJavljena = -1;   // kad je server zadnji put javio čija je baza (performance.now())
 let provjeraPauzeUToku = null;
 function osvjeziPauzu() {
     const server = trenutniServer();
@@ -133,7 +134,7 @@ function osvjeziPauzu() {
         dohvati: async (url, init) => {
             const odg = await net.fetch(url, { ...init, signal: AbortSignal.timeout(10000) });
             const json = await odg.json().catch(() => null);
-            if (url === server + '/api/ping' && trenutniServer() === server) { try { provjeriBazuFirme(json, Date.parse(odg.headers.get('date') || '')); } catch (e) { dnevnik.upisi('Provjera baze firme nije uspjela', poruka(e)); } }
+            if (url === server + '/api/ping' && trenutniServer() === server) { try { provjeriBazuFirme(json, Date.parse(odg.headers.get('date') || '')); if (json && json.baza_od && json.baza_od === konfiguracija().baza_od) bazaJavljena = performance.now(); } catch (e) { dnevnik.upisi('Provjera baze firme nije uspjela', poruka(e)); } }
             return { ok: odg.ok, status: odg.status, json };
         } }).then((n) => {
         const staro = trenutnaPauza();
@@ -228,7 +229,11 @@ ipcMain.handle('server:povezi', async (e, unos) => {
         istaBaza = o.response === 2;
     }
     if (dosadasnja && dosadasnja !== n.url) {
-        try { if (!istaBaza) { posKes.skloniFirmu(dosadasnja); posKes.vratiFirmu(n.url); } } catch (e) { dnevnik.upisi('Promjena firme: zapisi računa nisu sklonjeni', poruka(e)); }
+        if (stampa.uToku()) return { ok: false, poruka: 'Fiskalni uređaj još radi na računu. Sačekaj da završi (ili odgovori na pitanje o računu), pa pokušaj ponovo.' };
+        try { if (!istaBaza) { if (!fiskalniMost.sveUpisano()) throw new Error('rezultat zadnjeg računa još nije na disku'); posKes.skloniFirmu(dosadasnja); posKes.vratiFirmu(n.url); } } catch (e) {
+            dnevnik.upisi('Promjena firme: zapisi računa nisu sklonjeni', poruka(e));
+            return { ok: false, poruka: 'Firma nije promijenjena: zapisi računa dosadašnje firme se nisu mogli skloniti. Ponovo pokreni program pa pokušaj opet.' };
+        }
         // prijava bez interneta na novoj firmi ne smije nuditi radnike dosadašnje
         offlineSesija = kasaOffline.ocistiSesiju(offlineSesija);
         try { kasaOffline.obrisiRadnike(); } catch (e) { dnevnik.upisi('Promjena firme: keš radnika nije obrisan', poruka(e)); }
@@ -586,9 +591,12 @@ async function naplatiUzPauzu(p) {
         if (b) { javiPauzu('prodaja'); return b; }
         osvjeziPauzuUskoro(0);
     }
-    // pod istim brojem je na računaru drugi račun: možda je baza firme upravo vraćena na nulu, a to se inače provjerava tek svakih 5 min
-    if (fiskalniMost.drugiRacun(p)) await osvjeziPauzu();
-    return fiskalniMost.naplati(p);
+    // Umjesto uređaja bi odgovorio zapis s ovog računara, a vodi se po broju iz baze firme: možda je baza upravo vraćena na nulu (to se inače
+    // provjerava tek svakih 5 min). Kad server potvrdi da je ista, isti broj zapisa je ista faktura.
+    if (!fiskalniMost.trebaProvjeruBaze(p)) return fiskalniMost.naplati(p);
+    const od = performance.now();
+    await osvjeziPauzu();
+    return fiskalniMost.naplati(p, { istaBaza: bazaJavljena >= od });
 }
 ipcMain.handle('fiskalni:naplati', stampaHandler((p) => ((p && p.tip === 'reklamirani' && !kasaOffline.dozvoljeno(offlineSesija, 'povrat')) ? OFFLINE_POVRAT : naplatiUzPauzu(p))));
 ipcMain.handle('fiskalni:duplikat', stampaHandler((a) => fiskalniMost.duplikat(a)));
@@ -678,6 +686,14 @@ async function javiGreskuBaze() {
         await dialog.showMessageBox(mainWindow, { type: 'error', title: NAZIV_PROIZVODA, message: 'Ni nova baza kase se nije otvorila.', detail: `Ponovo pokreni računar pa program.\n\nGreška: ${poruka(greskaBaze)}`, buttons: ['U redu'], noLink: true }).catch(() => {});
     } else ucitajServer();
 }
+// Uređaj možda još štampa račun iz prethodnog pokretanja, pa se brojač čita tek kad prođe 45 s (lib/fiskalni-most.js doProvjere). Uređaj koji
+// se ne javlja provjeri se ponovo za 5 min.
+function provjeriBezOdgovora(provjeri = null) {
+    (provjeri || (() => fiskalniMost.oporaviRedove()))().then((r) => {
+        if (r.provjereno || (r.nedostupno && provjeri)) dnevnik.upisi('Računi bez odgovora uređaja', JSON.stringify(r));
+        if (r.cekaju || r.nedostupno) setTimeout(() => { if (posKes.spreman() && !gasiProgram) provjeriBezOdgovora(); }, r.nedostupno ? 5 * 60 * 1000 : 46 * 1000);
+    }).catch((e) => dnevnik.upisi('Provjera računa bez odgovora uređaja nije uspjela', poruka(e)));
+}
 function otvoriBazuKase() {
     try {
         posKes.init(app.getPath('userData'));
@@ -686,8 +702,7 @@ function otvoriBazuKase() {
         // Best-effort i bez blokiranja prozora; renderer poslije (sinhronizuj) šalje razriješene rezultate serveru.
         // Kaos test (4.3.0): prvo (sinhrono) red ostavljen usred naplate → greska/nepoznato, da ga sync ne pošalje kao nefiskalizovan.
         fiskalniMost.zateceno();
-        fiskalniMost.pokretanje().then((r) => { if (r.provjereno || r.nedostupno) dnevnik.upisi('Računi bez odgovora uređaja', JSON.stringify(r)); })
-            .catch((e) => dnevnik.upisi('Provjera računa bez odgovora uređaja nije uspjela', poruka(e)));
+        provjeriBezOdgovora(() => fiskalniMost.pokretanje());
         try { posKes.zurnalProred(90); posKes.redProred(90); } catch { /* prored žurnala/reda nije kritičan */ }
     } catch (e) {
         greskaBaze = e;

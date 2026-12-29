@@ -146,13 +146,14 @@ after(() => { try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch
 function racun(uid, { stanje = 'fiskalizovan_lokalno', kanal = 'mp', broj = '42', dana = 200 } = {}) {
     posKes.pripremiNaplatu({ lokalni_uid: uid, skladiste_id: 3, kanal, tip: 'fiskalni', iznos_fening: 500, placanja: [{ vrsta: 'Gotovina', iznos_fening: 500 }], payload: { lokalni_uid: uid, stavke: [] } });
     posKes.upisiRezultat(uid, { stanje, fiskalni_broj: stanje === 'fiskalizovan_lokalno' ? broj : null });
-    posKes.baza().prepare("UPDATE queue_racun SET kreiran_at = datetime('now','localtime','-' || ? || ' days') WHERE lokalni_uid=?").run(dana, uid);
+    posKes.baza().prepare("UPDATE queue_racun SET kreiran_at = datetime('now','localtime','-' || ? || ' days'), azuriran_at = datetime('now','localtime','-' || ? || ' days') WHERE lokalni_uid=?").run(dana, dana, uid);
 }
 
 test('PZ7 red: odštampan neposlan račun preživi pauzu (prored ga ne briše), a sync ga i dalje nudi', () => {
     racun('P-STAMPAN');                                        // odštampan prije pauze, server ga (423) još nema
     racun('P-GRESKA', { stanje: 'greska' });                   // nije odštampan, ali je prodaja koju server još nema
     racun('P-POSLAN', { broj: '43' }); posKes.oznaciPoslan('P-POSLAN', 9);
+    posKes.baza().prepare("UPDATE queue_racun SET azuriran_at = kreiran_at WHERE lokalni_uid='P-POSLAN'").run();
     racun('P-VP', { kanal: 'fiskalizovano', broj: '44' });     // VP/storno: server ga dobija mimo reda
     const r = posKes.redProred(90);
     assert.equal(r.obrisano, 2, 'samo poslan i završen VP red');

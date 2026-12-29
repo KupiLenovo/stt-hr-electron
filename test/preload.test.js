@@ -35,6 +35,7 @@ test('PRE.3 protokol Tringa stiže iz maina (verzija + sha kopije), kao do sada'
     const tring = require('../lib/fiskalni/tring');
     const sha = fs.readFileSync(path.join(ROOT, 'lib', 'fiskalni', 'tring.sha256'), 'utf8').trim().split(/\s+/)[0];
     assert.deepEqual(mostovi.fiskalniDrajver.protokol, { verzija: tring.PROTOKOL_VERZIJA, sha });
+    assert.equal(mostovi.fiskalniDrajver.pitaPrijeStampe, true, 'po ovome web zna da smije poslati mozda_odstampan');
     assert.equal(pozivi.filter((p) => p.vrsta === 'sendSync').length, 1, 'jedan sinhroni poziv pri učitavanju');
 });
 

@@ -62,6 +62,9 @@ contextBridge.exposeInMainWorld('fiskalniDrajver', {
     osnovneInformacije: () => ipcRenderer.invoke('fiskalni:osnovne'),
     // MAL-04: naplati je JEDINI put računa do uređaja (protokol ≥ 4.3.0) — main upiše račun na disk (pos-kes.db) PRIJE štampe,
     // pošalje, upiše rezultat i TEK ONDA vrati. Kasa poslije javi serveru. duplikat/periodicni/rezim: nove komande uređaja.
+    // 4.8.0-beta.5: posiljka.mozda_odstampan = { kad, prije_s } — server kaže da je račun već slao neki računar, a ishod nije javio → main prvo
+    // pita čovjeka koji gleda traku (lib/fiskalni-most.js slaoDrugiRacunar). pitaPrijeStampe = ova verzija to zna.
+    pitaPrijeStampe: true,
     naplati: (posiljka) => ipcRenderer.invoke('fiskalni:naplati', posiljka),
     duplikat: (broj, tip = 'fiskalni') => ipcRenderer.invoke('fiskalni:duplikat', { broj, tip }),
     periodicniOdDo: (od, doDatum) => ipcRenderer.invoke('fiskalni:periodicni', { od, do: doDatum }),
