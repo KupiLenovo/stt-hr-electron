@@ -147,7 +147,7 @@ test('AZU.7 main.js: nema tihog ažuriranja ni direktne instalacije; kanal raču
     assert.doesNotMatch(kod, /autoInstallOnAppQuit\s*=\s*true/);
     assert.doesNotMatch(kod, /quitAndInstall/, 'instalacija samo kroz lib/azuriranje.js (uz potvrdu)');
     assert.match(kod, /ipcMain\.on\('install-update', \(\) => \{ if \(azuriranje\) azuriranje\.zahtjevInstalacije\(\); \}\)/);
-    assert.match(kod, /const \{ portal, kanal_azuriranja \} = konfiguracija\(\);/);
+    assert.match(kod, /const \{ portal, kanal_azuriranja, dijeljen_uredjaj \} = konfiguracija\(\);/);
 });
 
 test('AZU.8 bez administratorskih prava; productName/appId/name ostaju (userData kase); potpis isključen do certifikata', () => {

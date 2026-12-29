@@ -43,8 +43,11 @@ const FAJLOVI = { 'sw.js': SW, 'index.html': '<!doctype html><div id="root"></di
 const SERVER = 'https://firma.aierp.ba';
 
 test('LK.1 server nedostupan: did-fail-load otvara lokalnu kasu (keš kase + kopija ekrana), a offline.html samo kad nje nema', () => {
-    const blok = kod.slice(kod.indexOf("mainWindow.webContents.on('did-fail-load'"), kod.indexOf("mainWindow.webContents.on('will-navigate'"));
+    // 4.8.0-beta.5: ista grana (serverNedostupan) za „nema veze" (did-fail-load) i „server se podiže" (did-navigate s 5xx)
+    const blok = kod.slice(kod.indexOf('const serverNedostupan = '), kod.indexOf("mainWindow.webContents.on('did-finish-load'"));
     assert.ok(blok.length > 100, 'grana did-fail-load postoji');
+    assert.match(blok, /on\('did-fail-load', \(event, errorCode, errorDescription, validatedURL, isMainFrame\) => \{\s*if \(isMainFrame && errorCode !== -3\) serverNedostupan\(/);
+    assert.match(blok, /on\('did-navigate', [\s\S]*?lokalnaKasa\.serverSePodize\(server, url, kod\)\) serverNedostupan\(/);
     const iOdluka = blok.indexOf('lokalnaKasa.odlukaPriGresci(');
     const iLokalna = blok.indexOf('otvoriLokalnuKasu()');
     const iOffline = blok.indexOf("'offline.html'");
@@ -64,7 +67,8 @@ test('LK.1 server nedostupan: did-fail-load otvara lokalnu kasu (keš kase + kop
     assert.match(kod, /ipcMain\.handle\('fiskalni:reklamiraj'[^\n]*dozvoljeno\(offlineSesija, 'povrat'\)/);
     // PIN offline sesije nikad na disk; prijava briše kolačić prethodnog korisnika (offline sesija ne dijeli token)
     const prijava = kod.slice(kod.indexOf("ipcMain.handle('kasa:prijava'"), kod.indexOf("ipcMain.handle('kasa:odjava'"));
-    assert.match(prijava, /cookies\.remove\(server, 'stt_token'\)/);
+    assert.match(prijava, /await obrisiKolacicPrijave\(\);\s*return \{ ok: true, radnik/);
+    assert.match(kod, /async function obrisiKolacicPrijave\(\) \{[\s\S]{0,120}for \(const ime of kasaOffline\.KOLACICI_PRIJAVE\) await session\.defaultSession\.cookies\.remove\(server, ime\)/);
     assert.doesNotMatch(prijava, /writeFile|snimiAdresu|posKes\./, 'PIN ne ide u fajl');
 });
 

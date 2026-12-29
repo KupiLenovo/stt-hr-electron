@@ -4,6 +4,7 @@
 const http = require('http');
 const tring = require('./lib/fiskalni/tring');
 const { provjeriHost, dnsProvjera } = require('./lib/fiskalni-postavke');
+const { ovajRacunar, opisGreskeVeze } = require('./lib/fiskalni-veza');
 
 // Zadana adresa (razvoj/testovi): env TRING_HOST/TRING_PORT ili 127.0.0.1:8085. U aplikaciji main daje adresu iz postavki
 // računara (lib/fiskalni-postavke.js: env → sačuvano → zadano) kroz napraviDrajver(tip, { adresa }).
@@ -13,6 +14,9 @@ const ZADANA_ADRESA = () => ({ host: TFS_HOST, port: TFS_PORT });
 // MAL-04: rok čekanja usklađen s TFS KomandTimeOut = 30 s → 35 s (bilo 12 s). Kraći rok je pukao dok uređaj još štampa i
 // slao račun drugi put; sad istek/prekid uvijek znači 'nepoznato' (nikad automatska ponovna štampa). Test podešava kraće preko env.
 const TFS_TIMEOUT_MS = Number(process.env.TRING_TIMEOUT_MS) || 35000;
+// 4.8.0-beta.5: rok za samu VEZU s računarom na kojem je TFS (uređaj na drugom računaru, R62). Ugašen računar ne odgovara ništa, pa je
+// kasa čekala punih 35 s prije nego kaže da uređaj nije dostupan. Rok za štampu (35 s) teče tek kad je veza uspostavljena.
+const TFS_VEZA_MS = Number(process.env.TRING_VEZA_MS) || 8000;
 
 // Odgovor TFS-a: tijelo do kraja ILI greška. Kaos test (4.3.0): TFS koji pukne USRED odgovora (zaglavlje poslano, tijelo prekinuto)
 // ranije nije javljao ništa — ni 'end' ni grešku zahtjeva, a tajmer neaktivnosti umre sa soketom — pa je naplata visila zauvijek.
@@ -22,11 +26,23 @@ function zahtjev(opcije, body, timeoutMs, porukaIsteka) {
         // R62: nikad javna adresa — provjera u glavnom procesu i pri svakom zahtjevu (i za env i za ručno izmijenjen fajl);
         // ime računara se razriješi samo na adresu u lokalnoj mreži (dnsProvjera).
         if (!provjeriHost(String(opcije.host == null ? '' : opcije.host)).ok) {
-            reject(new Error('Adresa fiskalnog servera nije dozvoljena — samo ovaj računar ili lokalna mreža.')); return;
+            reject(Object.assign(new Error('Adresa fiskalnog servera nije dozvoljena — samo ovaj računar ili lokalna mreža.'), { nije_poslano: true })); return;
         }
-        opcije = { ...opcije, lookup: dnsProvjera };
+        // `agent: false` = NOVA veza za svaku komandu i „Connection: close", kao u izdanjima do 4.7.0 (Electron 28 / Node 18). Od Node-a 19
+        // zajednički agent čuva vezu otvorenu, pa bi račun otišao vezom kojom je upravo pročitan brojač: ako je TFS tu vezu već zatvorio,
+        // slanje pukne i račun postane „možda odštampan", a uređaj ga nije ni vidio (4.8.0-beta.2 … beta.4).
+        const cilj = { host: opcije.host, port: opcije.port };
+        opcije = { ...opcije, lookup: dnsProvjera, agent: false };
         let gotovo = false;
-        const kraj = (fn, v) => { if (gotovo) return; gotovo = true; clearTimeout(rok); fn(v); };
+        let rok = null;        // rok za odgovor uređaja — teče od trenutka kad je veza uspostavljena
+        let povezan = false;   // dok veza nije uspostavljena, TFS nije primio ništa → sigurno nije ni štampao
+        const kraj = (fn, v) => { if (gotovo) return; gotovo = true; clearTimeout(rok); clearTimeout(rokVeze); fn(v); };
+        const pukla = (e) => {
+            if (povezan) return kraj(reject, e);
+            const g = new Error(opisGreskeVeze(e, cilj));
+            g.nije_poslano = true;
+            kraj(reject, g);
+        };
         const req = http.request(opcije, (res) => {
             let data = ''; res.setEncoding('utf8');
             res.on('data', (c) => { data += c; });
@@ -35,8 +51,17 @@ function zahtjev(opcije, body, timeoutMs, porukaIsteka) {
             res.on('error', (e) => kraj(reject, e));
             res.on('close', () => { if (!res.complete) kraj(reject, new Error('TFS je prekinuo odgovor (veza pukla usred odgovora)')); });
         });
-        const rok = setTimeout(() => req.destroy(new Error(porukaIsteka)), timeoutMs);
-        req.on('error', (e) => kraj(reject, e));
+        const istekVeze = () => req.destroy(Object.assign(new Error('istekao rok veze'), { code: 'ETIMEDOUT' }));
+        const rokVeze = setTimeout(istekVeze, Math.min(TFS_VEZA_MS, timeoutMs));
+        req.on('socket', (s) => {
+            const jeste = () => {
+                povezan = true;
+                clearTimeout(rokVeze);
+                if (!gotovo) rok = setTimeout(() => req.destroy(new Error(porukaIsteka)), timeoutMs);
+            };
+            if (s.connecting) s.once('connect', jeste); else jeste();
+        });
+        req.on('error', pukla);
         req.setTimeout(timeoutMs, () => req.destroy(new Error(porukaIsteka)));
         if (body) req.write(body);
         req.end();
@@ -79,6 +104,8 @@ function uredjajIzOdgovora(odgovori) {
     return Object.keys(out).length ? out : null;
 }
 
+const velikoSlovo = (s) => { const t = String(s || ''); return t.charAt(0).toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? '' : '.'); };
+
 let brojZahtjeva = Math.floor((process.hrtime.bigint ? Number(process.hrtime.bigint() % 100000n) : 1));
 
 // MAL-04 — komande koje NISU u kanonskom tring.KOMANDE (tring.js je SHA-ogledalo prema serveru, ne dira se).
@@ -103,10 +130,12 @@ class TringDrajver {
     constructor(opcije = {}) { this._adresaFn = typeof opcije.adresa === 'function' ? opcije.adresa : ZADANA_ADRESA; }
     get tip() { return 'tring'; }
     _adresa() { const a = this._adresaFn() || {}; return { host: a.host, port: Number(a.port) }; }
+    /** Uređaj je na drugom računaru: na njega štampaju i drugi, a ovaj računar o njihovim računima ne zna ništa (fiskalni-most oporavak). */
+    dijeljen() { return !ovajRacunar(this._adresa().host); }
     // izvrši komandu: pošalji XML, parsiraj odgovor; veza pukla → offline signal
     async _posalji(putanja, xml, timeoutMs) {
         try { const { raw } = await postXml(this._adresa(), putanja, xml, timeoutMs); return this._rez(tring.parseKasaOdgovor(raw), false); }
-        catch (e) { return { uspjeh: false, status: 'offline_queue', greska: { poruka: e.message }, raw: '', veza_pukla: true }; }
+        catch (e) { return { uspjeh: false, status: 'offline_queue', greska: { poruka: e.message }, raw: '', veza_pukla: true, ...(e.nije_poslano ? { nije_poslano: true } : {}) }; }
     }
     _rez(p, vezaPukla) {
         return { uspjeh: !!(p && p.uspjeh), status: tring.statusIzRezultata(p, vezaPukla), fiskalni_broj: p && p.fiskalni_broj, fiskalni_datum: p && p.fiskalni_datum, fiskalni_vrijeme: p && p.fiskalni_vrijeme, qr_kod: (p && p.qr_kod) || null, iznos_fening: p && p.iznos_fening, greska: p && p.greska, odgovori: p && p.odgovori, raw: (p && p.raw) || '' };
@@ -116,7 +145,7 @@ class TringDrajver {
     async testVeze() {
         let status;
         try { ({ status } = await getRaw(this._adresa(), '/')); }
-        catch (e) { return { ok: false, poruka: 'TFS nedostupan: ' + e.message }; }
+        catch (e) { return { ok: false, poruka: e.nije_poslano ? velikoSlovo(e.message) : 'Tring Fiscal Server nedostupan: ' + e.message }; }
         const ok = status >= 200 && status < 500;
         const rez = { ok, poruka: `TFS odgovorio (HTTP ${status})` };
         if (!ok) return rez;
