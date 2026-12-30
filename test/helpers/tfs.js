@@ -26,6 +26,13 @@ function racunOkXml(broj, iznosF = 500, datum = '27.09.2023') {
         `</Odgovori><VrstaOdgovora>OK</VrstaOdgovora></KasaOdgovor>`;
 }
 
+// Odbijen zahtjev kako ga vraća pravi uređaj (Tring Fiscal Server v3.5.172, proba 30.12.2026): <Naziv> je KOMANDA, a ime greške ili
+// opis je TEKST u <Vrijednost> — bez brojčanog koda.
+function odbijenoXml(naziv, vrijednost) {
+    return `<?xml version="1.0" encoding="utf-8"?>\r\n<KasaOdgovor xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">\r\n  <Odgovori>\r\n    <Odgovor>\r\n` +
+        `      <Naziv>${naziv}</Naziv>\r\n      <Vrijednost xsi:type="xsd:string">${vrijednost}</Vrijednost>\r\n    </Odgovor>\r\n  </Odgovori>\r\n  <VrstaOdgovora>Greska</VrstaOdgovora>\r\n</KasaOdgovor>`;
+}
+
 // Odbijen zahtjev (§11): greška po imenu + kod, VrstaOdgovora Greska — uređaj NIJE štampao.
 function greskaXml(ime = 'PRINTER_ERR_NO_PAPER', kod = 503) {
     return `<KasaOdgovor><Odgovori><Odgovor><Naziv>${ime}</Naziv><Vrijednost>${kod}</Vrijednost></Odgovor></Odgovori>` +
@@ -70,4 +77,4 @@ function napraviTFS() {
     return api;
 }
 
-module.exports = { napraviTFS, osnovneXml, racunOkXml, greskaXml, odgovorXml };
+module.exports = { napraviTFS, osnovneXml, racunOkXml, greskaXml, odbijenoXml, odgovorXml };

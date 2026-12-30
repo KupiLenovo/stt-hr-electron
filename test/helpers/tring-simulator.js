@@ -10,7 +10,7 @@
 // Traka je istina: test po njoj provjerava da nijedna prodaja nije odštampana dvaput i da je broj u redu kase tačan.
 'use strict';
 const http = require('node:http');
-const { osnovneXml, odgovorXml, greskaXml } = require('./tfs');
+const { osnovneXml, odgovorXml, greskaXml, odbijenoXml } = require('./tfs');
 
 const PLACANJE_POLJE = { Gotovina: 'cash', Kartica: 'card', Cek: 'check', Virman: 'transfer_order' };
 const STAMPA = new Set(['/stampatifiskalniracun', '/stampatireklamiraniracun']);
@@ -49,10 +49,13 @@ function napraviSimulator({ ibfm = 'AL901930', last_BF = 100, last_RF = 10, z_nu
         const losa = r.placanja.find((p) => !PLACANJE_POLJE[p.oznaka]);
         if (losa) return { xml: greskaXml('ERROR_FISCAL_INVALID_PAYMENT', 1712) };
         if (!r.stavke.length || r.iznos_fening <= 0) return { xml: greskaXml('Neispravna_komanda', 512) };
-        if (zbir !== r.iznos_fening) return { xml: greskaXml('Suma_placanja', 524) };
+        // Uputstvo §7.4: povrat uređaj isplaćuje SAMO iz gotovine, a vrste plaćanja u reklamiranom računu su DOPLATA kupca (vraća se i ona).
+        // Bez dovoljno gotovine odbija — odgovor je snimljen na pravom uređaju 30.12.2026. (tekst greške je u <Vrijednost>).
+        if (reklamirani && brojaci.cash < r.iznos_fening + zbir) return { xml: odbijenoXml('Štampanje reklamiranog računa', 'ERROR_FISCAL_INSUFFICIENT_MONEY') };
+        if (!reklamirani && zbir !== r.iznos_fening) return { xml: greskaXml('Suma_placanja', 524) };
         const broj = reklamirani ? ++brojaci.last_RF : ++brojaci.last_BF;
-        const znak = reklamirani ? -1 : 1;
-        for (const p of r.placanja) brojaci[PLACANJE_POLJE[p.oznaka]] += znak * p.iznos_fening;
+        if (reklamirani) brojaci.cash -= r.iznos_fening + zbir;
+        for (const p of r.placanja) brojaci[PLACANJE_POLJE[p.oznaka]] += p.iznos_fening;
         sekunda++;
         const vrijeme = `10:${String(Math.floor(sekunda / 60) % 60).padStart(2, '0')}:${String(sekunda % 60).padStart(2, '0')}`;
         const zapis = { broj, tip: reklamirani ? 'reklamirani' : 'fiskalni', ...r, vrijeme };
@@ -60,7 +63,20 @@ function napraviSimulator({ ibfm = 'AL901930', last_BF = 100, last_RF = 10, z_nu
         return { xml: odgovorXml({ BrojFiskalnogRacuna: broj, DatumFiskalnogRacuna: datum, VrijemeFiskalnogRacuna: vrijeme, IznosFiskalnogRacuna: dec(r.iznos_fening) }), zapis };
     }
 
+    // Unos/povrat novca (uputstvo §7.5): korijen mora biti <RacunZahtjev>. Odgovor na pogrešan korijen je snimljen 30.12.2026.
+    function novac(path, body) {
+        const korijen = (/<([A-Za-z]\w*)[\s>]/.exec(body.replace(/<\?xml[^>]*\?>/, '')) || [])[1];
+        if (korijen !== 'RacunZahtjev') return { xml: odbijenoXml('OpisGreške', `There is an error in XML document (2, 2). &lt;${korijen} xmlns=''&gt; was not expected.`) };
+        const polje = PLACANJE_POLJE[tag(body, 'Oznaka')];
+        const iznos = fen(tag(body, 'Iznos'));
+        if (tag(body, 'VrstaZahtjeva') !== '7' || !polje || !(iznos > 0)) return { xml: greskaXml('Neispravna_komanda', 512) };
+        if (path === '/povratnovca' && brojaci[polje] < iznos) return { xml: odbijenoXml('Povrat novca', 'ERROR_FISCAL_INSUFFICIENT_MONEY') };
+        brojaci[polje] += path === '/unosnovca' ? iznos : -iznos;
+        return { xml: odgovorXml({}) };
+    }
+
     function obradi(path, body) {
+        if (path === '/unosnovca' || path === '/povratnovca') return novac(path, body);
         if (path === '/osnovneinformacije') return { xml: osnovneXml({ bf: brojaci.last_BF, rf: brojaci.last_RF, cash: brojaci.cash, card: brojaci.card, check: brojaci.check, transfer: brojaci.transfer_order, z: brojaci.z_number, ibfm: brojaci.ibfm }) };
         if (STAMPA.has(path)) return stampaj(path, body);
         if (path === '/stampatidnevniizvjestaj') {   // Z: novi dan — stanja po vrsti plaćanja od nule
@@ -68,7 +84,7 @@ function napraviSimulator({ ibfm = 'AL901930', last_BF = 100, last_RF = 10, z_nu
             for (const k of Object.values(PLACANJE_POLJE)) brojaci[k] = 0;
             return { xml: odgovorXml({}) };
         }
-        return { xml: odgovorXml({}) };   // presjek, duplikat, periodični, unos/povrat novca — bez promjene brojača računa
+        return { xml: odgovorXml({}) };   // presjek, duplikat, periodični — bez promjene brojača računa
     }
 
     function onRequest(req, res) {
