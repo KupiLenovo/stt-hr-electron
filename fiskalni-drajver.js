@@ -17,6 +17,10 @@ const TFS_TIMEOUT_MS = Number(process.env.TRING_TIMEOUT_MS) || 35000;
 // 4.8.0-beta.5: rok za samu VEZU s računarom na kojem je TFS (uređaj na drugom računaru, R62). Ugašen računar ne odgovara ništa, pa je
 // kasa čekala punih 35 s prije nego kaže da uređaj nije dostupan. Rok za štampu (35 s) teče tek kad je veza uspostavljena.
 const TFS_VEZA_MS = Number(process.env.TRING_VEZA_MS) || 8000;
+// PK-14 (proba kase 30.12.2026): „Test veze" je čekao 5 s, a TFS komande obrađuje redom. Uređaj koji je upravo čitan (ekran ga čita sam čim se
+// otvori) ili na koji štampa drugi računar zato je proglašen nedostupnim, a drugi klik je prošao.
+const TFS_TEST_MS = Number(process.env.TRING_TEST_MS) || 15000;
+const ZAUZET = 'Računar s fiskalnim uređajem je dostupan, ali uređaj ne odgovara: možda upravo štampa ili ga čita drugi računar. Sačekaj nekoliko sekundi i pokušaj ponovo.';
 
 // Odgovor TFS-a: tijelo do kraja ILI greška. Kaos test (4.3.0): TFS koji pukne USRED odgovora (zaglavlje poslano, tijelo prekinuto)
 // ranije nije javljao ništa — ni 'end' ni grešku zahtjeva, a tajmer neaktivnosti umre sa soketom — pa je naplata visila zauvijek.
@@ -57,12 +61,12 @@ function zahtjev(opcije, body, timeoutMs, porukaIsteka) {
             const jeste = () => {
                 povezan = true;
                 clearTimeout(rokVeze);
-                if (!gotovo) rok = setTimeout(() => req.destroy(new Error(porukaIsteka)), timeoutMs);
+                if (!gotovo) rok = setTimeout(() => req.destroy(Object.assign(new Error(porukaIsteka), { code: 'TFS_ISTEK' })), timeoutMs);
             };
             if (s.connecting) s.once('connect', jeste); else jeste();
         });
         req.on('error', pukla);
-        req.setTimeout(timeoutMs, () => req.destroy(new Error(porukaIsteka)));
+        req.setTimeout(timeoutMs, () => req.destroy(Object.assign(new Error(porukaIsteka), { code: 'TFS_ISTEK' })));
         if (body) req.write(body);
         req.end();
     });
@@ -73,7 +77,7 @@ function postXml(adresa, putanja, xml, timeoutMs = TFS_TIMEOUT_MS) {
     return zahtjev({ host: adresa.host, port: adresa.port, path: putanja, method: 'POST', headers: { 'Content-Type': 'text/xml; charset=utf-8', 'Content-Length': body.length } },
         body, timeoutMs, 'TFS timeout (uređaj/server nedostupan)');
 }
-function getRaw(adresa, putanja, timeoutMs = 5000) {
+function getRaw(adresa, putanja, timeoutMs = TFS_TEST_MS) {
     return zahtjev({ host: adresa.host, port: adresa.port, path: putanja, method: 'GET' }, null, timeoutMs, 'TFS timeout');
 }
 
@@ -140,13 +144,18 @@ function buildPeriodicniXml(od, doDatum) {
 
 class TringDrajver {
     // opcije.adresa: () => ({ host, port }) — čita se pri SVAKOM zahtjevu (promjena postavki važi odmah, bez restarta)
-    constructor(opcije = {}) { this._adresaFn = typeof opcije.adresa === 'function' ? opcije.adresa : ZADANA_ADRESA; }
+    constructor(opcije = {}) { this._adresaFn = typeof opcije.adresa === 'function' ? opcije.adresa : ZADANA_ADRESA; this._uToku = new Set(); }
     get tip() { return 'tring'; }
     _adresa() { const a = this._adresaFn() || {}; return { host: a.host, port: Number(a.port) }; }
     /** Uređaj je na drugom računaru: na njega štampaju i drugi, a ovaj računar o njihovim računima ne zna ništa (fiskalni-most oporavak). */
     dijeljen() { return !ovajRacunar(this._adresa().host); }
     // izvrši komandu: pošalji XML, parsiraj odgovor; veza pukla → offline signal
-    async _posalji(putanja, xml, timeoutMs) {
+    _posalji(putanja, xml, timeoutMs) {
+        const p = this._komanda(putanja, xml, timeoutMs);   // nikad ne odbija (greška je u rezultatu)
+        this._uToku.add(p);
+        return p.finally(() => this._uToku.delete(p));
+    }
+    async _komanda(putanja, xml, timeoutMs) {
         try { const { raw } = await postXml(this._adresa(), putanja, xml, timeoutMs); return this._rez(tring.parseKasaOdgovor(raw), false); }
         catch (e) { return { uspjeh: false, status: 'offline_queue', greska: { poruka: e.message }, raw: '', veza_pukla: true, ...(e.nije_poslano ? { nije_poslano: true } : {}) }; }
     }
@@ -155,10 +164,15 @@ class TringDrajver {
     }
     // Test veze: TFS odgovara na GET / → ok. R62: pa pročitaj OsnovneInformacije (bez štampe) → uredjaj { serijski_broj?, ibfm?,
     // sat_uredjaja?, model? } za registar opreme kase u aiERP-u. Uređaj koji ne odgovori na čitanje → ok bez uredjaj.
+    // PK-14: komanda ovog računara koja je u toku se prvo sačeka (ima svoj rok), pa se test ne takmiči s njom.
     async testVeze() {
         let status;
+        await Promise.all([...this._uToku]);
         try { ({ status } = await getRaw(this._adresa(), '/')); }
-        catch (e) { return { ok: false, poruka: e.nije_poslano ? velikoSlovo(e.message) : 'Tring Fiscal Server nedostupan: ' + e.message }; }
+        catch (e) {
+            if (e.code === 'TFS_ISTEK' && !e.nije_poslano) return { ok: false, zauzet: true, poruka: ZAUZET };
+            return { ok: false, poruka: e.nije_poslano ? velikoSlovo(e.message) : 'Tring Fiscal Server nedostupan: ' + e.message };
+        }
         const ok = status >= 200 && status < 500;
         const rez = { ok, poruka: `TFS odgovorio (HTTP ${status})` };
         if (!ok) return rez;
