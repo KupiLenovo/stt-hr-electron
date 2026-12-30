@@ -42,8 +42,8 @@ test('TRING.5 normPlacanje BACA za opisne/nepoznate (na starom kodu bi vratio �
     }
 });
 
-test('TRING.6 PROTOKOL_VERZIJA = 4.3.0 (semver)', () => {
-    assert.equal(T.PROTOKOL_VERZIJA, '4.3.0');
+test('TRING.6 PROTOKOL_VERZIJA = 4.3.1 (semver)', () => {
+    assert.equal(T.PROTOKOL_VERZIJA, '4.3.1');
     assert.match(T.PROTOKOL_VERZIJA, /^\d+\.\d+\.\d+$/);
 });
 
@@ -60,6 +60,9 @@ test('TRING.8 buildRacunXml reklamirani → VrstaZahtjeva 2 + BrojRacuna origina
     const xml = T.buildRacunXml({ broj_zahtjeva: 2, tip: 'reklamirani', original_broj: 35, stavke: [{ naziv: 'X', cijena_fening: 100, stopa_oznaka: 'E', kolicina_mili: 1000 }], placanja: [{ vrsta: 'Gotovina', iznos_fening: 100 }] });
     assert.match(xml, /<VrstaZahtjeva>2<\/VrstaZahtjeva>/);
     assert.match(xml, /<BrojRacuna>35<\/BrojRacuna>/);
+    // proba 30.12.2026 + uputstvo §7.4 d): vrste plaćanja u reklamiranom računu su DOPLATA kupca — povrat 1,00 bi vratio 2,00
+    assert.match(xml, /<VrstePlacanja \/>/);
+    assert.doesNotMatch(xml, /<VrstaPlacanja>|<Oznaka>/, 'uz povrat ne ide nijedna vrsta plaćanja');
 });
 
 test('TRING.9 buildRacunXml šalje oznaka_uredjaja (šifrarnik) kad postoji, fallback vrsta', () => {
@@ -71,7 +74,11 @@ test('TRING.9 buildRacunXml šalje oznaka_uredjaja (šifrarnik) kad postoji, fal
 });
 
 test('TRING.10 buildNovacXml (unos/povrat) + buildZahtjev + buildInicijalizacijaXml + buildPrazno', () => {
-    assert.match(T.buildNovacXml('Gotovina', 5000), /<Oznaka>Gotovina<\/Oznaka><Iznos>50\.00<\/Iznos>/);
+    // uputstvo §7.5: korijen je RacunZahtjev s VrstaZahtjeva 7 (<NoviObjekat> kao korijen uređaj odbija — proba 30.12.2026)
+    assert.equal(T.buildNovacXml('Gotovina', 5000, 9).replace(/\s*\n\s*/g, ''),
+        '<?xml version="1.0" encoding="utf-8"?><RacunZahtjev><BrojZahtjeva>9</BrojZahtjeva><VrstaZahtjeva>7</VrstaZahtjeva>' +
+        '<NoviObjekat><Oznaka>Gotovina</Oznaka><Iznos>50.00</Iznos></NoviObjekat></RacunZahtjev>');
+    assert.match(T.buildNovacXml('Gotovina', 5000), /<BrojZahtjeva>0<\/BrojZahtjeva>/);
     assert.match(T.buildZahtjev(7, 4), /<BrojZahtjeva>7<\/BrojZahtjeva><VrstaZahtjeva>4<\/VrstaZahtjeva>/);
     assert.match(T.buildInicijalizacijaXml(0, 0), /<BrojOperatora>0<\/BrojOperatora>/);
     assert.equal(T.buildPrazno(), '<?xml version="1.0" encoding="utf-8"?>');

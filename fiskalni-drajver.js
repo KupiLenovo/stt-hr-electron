@@ -106,6 +106,19 @@ function uredjajIzOdgovora(odgovori) {
 
 const velikoSlovo = (s) => { const t = String(s || ''); return t.charAt(0).toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? '' : '.'); };
 
+// Razlog odbijanja čitljiv na ekranu (proba 30.12.2026). Uređaj u <Naziv> vrati KOMANDU („Štampanje reklamiranog računa"), a ime greške
+// ili opis kao tekst u <Vrijednost>; tring.js ime greške traži u <Naziv>, pa je na ekranu pisalo samo ime komande i povrat je izgledao
+// kao da je prošao. Greška s brojčanim kodom ili već prepoznatim imenom ostaje kakva jeste.
+function greskaUredjaja(p) {
+    const g = p && p.greska;
+    if (!g || g.kod != null || tring.ERROR_IMENA[g.ime]) return g;
+    const [naziv, sirovo] = Object.entries(p.odgovori || {})[0] || [];
+    const opis = String(sirovo || '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&').trim();
+    if (!opis) return g;
+    if (tring.ERROR_IMENA[opis]) return { ...g, ime: opis, poruka: tring.ERROR_IMENA[opis], treba_relogin: tring.trebaReLogin(null, opis) };
+    return { ...g, poruka: `Uređaj je odbio komandu (${naziv}): ${opis}` };
+}
+
 let brojZahtjeva = Math.floor((process.hrtime.bigint ? Number(process.hrtime.bigint() % 100000n) : 1));
 
 // MAL-04 — komande koje NISU u kanonskom tring.KOMANDE (tring.js je SHA-ogledalo prema serveru, ne dira se).
@@ -138,7 +151,7 @@ class TringDrajver {
         catch (e) { return { uspjeh: false, status: 'offline_queue', greska: { poruka: e.message }, raw: '', veza_pukla: true, ...(e.nije_poslano ? { nije_poslano: true } : {}) }; }
     }
     _rez(p, vezaPukla) {
-        return { uspjeh: !!(p && p.uspjeh), status: tring.statusIzRezultata(p, vezaPukla), fiskalni_broj: p && p.fiskalni_broj, fiskalni_datum: p && p.fiskalni_datum, fiskalni_vrijeme: p && p.fiskalni_vrijeme, qr_kod: (p && p.qr_kod) || null, iznos_fening: p && p.iznos_fening, greska: p && p.greska, odgovori: p && p.odgovori, raw: (p && p.raw) || '' };
+        return { uspjeh: !!(p && p.uspjeh), status: tring.statusIzRezultata(p, vezaPukla), fiskalni_broj: p && p.fiskalni_broj, fiskalni_datum: p && p.fiskalni_datum, fiskalni_vrijeme: p && p.fiskalni_vrijeme, qr_kod: (p && p.qr_kod) || null, iznos_fening: p && p.iznos_fening, greska: greskaUredjaja(p), odgovori: p && p.odgovori, raw: (p && p.raw) || '' };
     }
     // Test veze: TFS odgovara na GET / → ok. R62: pa pročitaj OsnovneInformacije (bez štampe) → uredjaj { serijski_broj?, ibfm?,
     // sat_uredjaja?, model? } za registar opreme kase u aiERP-u. Uređaj koji ne odgovori na čitanje → ok bez uredjaj.
@@ -158,8 +171,8 @@ class TringDrajver {
     async inicijalizacija(op = 0, loz = 0) { return this._posalji(tring.KOMANDE.inicijalizacija, tring.buildInicijalizacijaXml(op, loz)); }
     async fiskalizuj(racun) { return this._posalji(tring.KOMANDE.fiskalni, tring.buildRacunXml({ ...racun, broj_zahtjeva: ++brojZahtjeva, tip: 'fiskalni' })); }
     async reklamiraj(racun, originalBroj) { return this._posalji(tring.KOMANDE.reklamirani, tring.buildRacunXml({ ...racun, broj_zahtjeva: ++brojZahtjeva, tip: 'reklamirani', original_broj: originalBroj })); }
-    async unosNovca(vrsta, iznosFening) { return this._posalji(tring.KOMANDE.unosNovca, tring.buildNovacXml(vrsta, iznosFening)); }
-    async povratNovca(vrsta, iznosFening) { return this._posalji(tring.KOMANDE.povratNovca, tring.buildNovacXml(vrsta, iznosFening)); }
+    async unosNovca(vrsta, iznosFening) { return this._posalji(tring.KOMANDE.unosNovca, tring.buildNovacXml(vrsta, iznosFening, ++brojZahtjeva)); }
+    async povratNovca(vrsta, iznosFening) { return this._posalji(tring.KOMANDE.povratNovca, tring.buildNovacXml(vrsta, iznosFening, ++brojZahtjeva)); }
     async presjekStanja() { return this._posalji(tring.KOMANDE.presjek, tring.buildZahtjev(++brojZahtjeva, 3)); }
     async dnevniIzvjestaj() { return this._posalji(tring.KOMANDE.dnevni, tring.buildZahtjev(++brojZahtjeva, 4)); }
     async osnovneInformacije() { return this._posalji(tring.KOMANDE.osnovne, tring.buildPrazno()); }
@@ -185,4 +198,4 @@ class EsetDrajver {
 
 function napraviDrajver(tip, opcije = {}) { return tip === 'eset' ? new EsetDrajver() : new TringDrajver(opcije); }
 
-module.exports = { TringDrajver, EsetDrajver, napraviDrajver, uredjajIzOdgovora };
+module.exports = { TringDrajver, EsetDrajver, napraviDrajver, uredjajIzOdgovora, greskaUredjaja };
