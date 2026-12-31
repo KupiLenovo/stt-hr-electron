@@ -125,11 +125,12 @@ function greskaUredjaja(p) {
 
 let brojZahtjeva = Math.floor((process.hrtime.bigint ? Number(process.hrtime.bigint() % 100000n) : 1));
 
-// MAL-04 — komande koje NISU u kanonskom tring.KOMANDE (tring.js je SHA-ogledalo prema serveru, ne dira se).
-// ⚠ Tačan endpoint/oblik XML-a za duplikat potvrđuje se na Tring emulatoru (Eldinov korak) — CI ide na snimljenim odgovorima.
-const KOMANDE_MAL04 = { duplikat: '/stampatiduplikatracuna' };
+// Komanda koje NEMA u kanonskom tring.KOMANDE (tring.js je SHA-ogledalo prema serveru, ne dira se).
+const KOMANDA_DUPLIKAT = '/stampatiduplikatpresjekastanja';   // uputstvo §7.8 (VrstaZahtjeva 6) — uređaj ponavlja samo ZADNJI dokument
 const HEADER = tring.buildPrazno();   // '<?xml version="1.0" encoding="utf-8"?>' (bez kopije logike iz tring.js)
-const sanBroj = (v) => String(v == null ? '' : v).replace(/[^0-9]/g, '') || '0';
+const sanBroj = (v) => String(v == null ? '' : v).replace(/[^0-9]/g, '').replace(/^0+(?=\d)/, '');
+const nijePoslano = (poruka) => ({ uspjeh: false, raw: '', odgovori: {}, greska: { kod: null, ime: null, poruka } });
+
 // Datum za uređaj kako ga traži uputstvo (§7.6.3): „1.1.2011 14:59:58". Ulaz je yyyy-mm-dd (ekran kase) ili dd.mm.yyyy; ostalo je greška.
 function datumUredjaja(v, sat) {
     const s = String(v == null ? '' : v).trim();
@@ -141,11 +142,6 @@ function datumUredjaja(v, sat) {
     return `${d}.${m}.${g} ${sat}`;
 }
 
-// Duplikat (kopija) fiskalnog/reklamiranog računa po BrojRacuna — reprint, ne kreira novi fiskalni zapis.
-function buildDuplikatXml(broj, tip) {
-    const vrsta = tip === 'reklamirani' ? 2 : 0;   // isti razdvoj kao original (VrstaZahtjeva)
-    return `${HEADER}\n<Zahtjev><BrojZahtjeva>${++brojZahtjeva}</BrojZahtjeva><VrstaZahtjeva>${vrsta}</VrstaZahtjeva><Kopija>1</Kopija><BrojRacuna>${sanBroj(broj)}</BrojRacuna></Zahtjev>`;
-}
 // Periodični izvještaj od–do (uputstvo §7.6.3): datumi idu kao Parametri „odDatuma" i „doDatuma" s vremenom, cijeli prvi i cijeli zadnji dan.
 // Do 4.8.0 su išli kao <DatumOd>/<DatumDo>, kojih u uputstvu uređaja nema.
 function buildPeriodicniXml(od, doDatum) {
@@ -202,13 +198,21 @@ class TringDrajver {
     async presjekStanja() { return this._posalji(tring.KOMANDE.presjek, tring.buildZahtjev(++brojZahtjeva, 3)); }
     async dnevniIzvjestaj() { return this._posalji(tring.KOMANDE.dnevni, tring.buildZahtjev(++brojZahtjeva, 4)); }
     async osnovneInformacije() { return this._posalji(tring.KOMANDE.osnovne, tring.buildPrazno()); }
-    // MAL-04: duplikat po BrojRacuna (fiskalni/reklamirani), periodični od–do, provjera režima rada.
-    async duplikatRacuna(broj, tip = 'fiskalni') { return this._posalji(KOMANDE_MAL04.duplikat, buildDuplikatXml(broj, tip)); }
+    // Duplikat: uređaj ponavlja samo zadnji dokument (§7.8), broj računa se u naredbi ne može zadati. Zato se prvo pročita zadnji broj —
+    // za stariji račun se ništa ne štampa (izašla bi kopija drugog računa), a kasa nudi PDF kopiju.
+    async duplikatRacuna(broj, tip = 'fiskalni') {
+        const oi = await this.osnovneInformacije();
+        if (!oi || !oi.uspjeh) return oi;
+        const zadnji = sanBroj(tip === 'reklamirani' ? oi.odgovori.last_RF : oi.odgovori.last_BF);
+        if (!zadnji || zadnji !== sanBroj(broj)) return nijePoslano(`Uređaj može ponoviti samo zadnji račun${zadnji ? ` (broj ${zadnji})` : ''}.`);
+        return this._posalji(KOMANDA_DUPLIKAT, tring.buildZahtjev(++brojZahtjeva, 6));
+    }
+    // Periodični izvještaj od–do i provjera režima rada (MAL-04).
     async periodicniIzvjestaj(od, doDatum) {
         const a = datumUredjaja(od, '00:00:00');
         const b = datumUredjaja(doDatum, '23:59:59');
         // neispravan period ne ide na uređaj — bez datuma bi izvještaj bio za pogrešan period
-        if (!a || !b) return { uspjeh: false, raw: '', odgovori: {}, greska: { kod: null, ime: 'PERIOD', poruka: 'Upiši datum od i do za periodični izvještaj.' } };
+        if (!a || !b) return nijePoslano('Upiši datum od i do za periodični izvještaj.');
         return this._posalji(tring.KOMANDE.periodicni, buildPeriodicniXml(a, b));
     }
     // Režim rada uređaja mora biti Maloprodaja pri otvaranju kase. Uređaj koji ne vraća polje → maloprodaja=null (ne blokiraj).

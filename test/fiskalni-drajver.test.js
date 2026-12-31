@@ -124,11 +124,20 @@ test('DRAJVER.11 testVeze — GET / → ok true', async () => {
 });
 
 // MAL-04 — nove komande drajvera.
-test('DRAJVER.12 duplikatRacuna → POST /stampatiduplikatracuna s <BrojRacuna>', async () => {
-    next = { body: ODG.ok };
-    await drajver.duplikatRacuna(77, 'fiskalni');
-    assert.equal(zadnji.path, '/stampatiduplikatracuna');
-    assert.match(zadnji.body, /<BrojRacuna>77<\/BrojRacuna>/);
+test('DRAJVER.12 duplikatRacuna → uređaj ponavlja samo zadnji račun (uputstvo §7.8)', async () => {
+    next = { body: ODG.osnovne };   // last_BF 41
+    const r = await drajver.duplikatRacuna(41, 'fiskalni');
+    assert.equal(zadnji.path, '/stampatiduplikatpresjekastanja');
+    assert.match(zadnji.body, /<VrstaZahtjeva>6<\/VrstaZahtjeva>/);
+    assert.equal(r.uspjeh, true);
+});
+
+test('DRAJVER.12b duplikat starijeg računa se ne štampa — poruka kaže koji je zadnji', async () => {
+    next = { body: ODG.osnovne };
+    const r = await drajver.duplikatRacuna(40, 'fiskalni');
+    assert.equal(r.uspjeh, false);
+    assert.match(r.greska.poruka, /samo zadnji račun \(broj 41\)/);
+    assert.equal(zadnji.path, '/osnovneinformacije', 'na uređaj ne ide naredba za štampu');
 });
 
 test('DRAJVER.13 periodicniIzvjestaj → POST /stampatiperiodicniizvjestaj s parametrima odDatuma/doDatuma (uputstvo §7.6.3)', async () => {
