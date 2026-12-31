@@ -13,7 +13,7 @@ const { napraviTFS, osnovneXml, racunOkXml } = require('./helpers/tfs');
 const OSN = '/osnovneinformacije';
 const FISK = '/stampatifiskalniracun';
 const REK = '/stampatireklamiraniracun';
-const DUP = '/stampatiduplikatracuna';
+const DUP = '/stampatiduplikatpresjekastanja';
 
 const stavke = [{ naziv: 'Kafa', jm: 'kom', cijena_fening: 250, stopa_oznaka: 'E', kolicina_mili: 2000 }];
 const gotovina = (f) => [{ vrsta: 'Gotovina', iznos_fening: f }];
@@ -86,8 +86,8 @@ test('MOST.3 „Kartično WEB" (van PLACANJA) → greška prije uređaja; TFS be
     assert.equal(posKes.redRacuna(uid), null, 'ništa nije upisano na disk');
 });
 
-// TEST 4 — duplikat po BrojRacuna: šalje BrojRacuna i NE mijenja stanje reda.
-test('MOST.4 duplikat šalje <BrojRacuna> i ne mijenja red', async () => {
+// TEST 4 — duplikat zadnjeg računa: ide na uređaj i NE mijenja stanje reda.
+test('MOST.4 duplikat zadnjeg računa ne mijenja red', async () => {
     tfs.reset();
     // pripremi jedan fiskalizovan red
     tfs.odgovori(OSN, { body: osnovneXml({ bf: 41, cash: 100000 }) });
@@ -97,11 +97,12 @@ test('MOST.4 duplikat šalje <BrojRacuna> i ne mijenja red', async () => {
     const prije = posKes.redRacuna(uid);
 
     tfs.reset();
+    tfs.odgovori(OSN, { body: osnovneXml({ bf: 77, cash: 100500 }) });
     tfs.odgovori(DUP, { body: '<KasaOdgovor><VrstaOdgovora>OK</VrstaOdgovora></KasaOdgovor>' });
     await most.duplikat({ broj: 77, tip: 'fiskalni' });
     const zahtjev = tfs.zadnji(DUP);
     assert.ok(zahtjev, 'duplikat je otišao na uređaj');
-    assert.match(zahtjev.body, /<BrojRacuna>77<\/BrojRacuna>/, 'duplikat nosi BrojRacuna');
+    assert.match(zahtjev.body, /<VrstaZahtjeva>6<\/VrstaZahtjeva>/);
 
     const poslije = posKes.redRacuna(uid);
     assert.equal(poslije.stanje, prije.stanje, 'stanje reda nepromijenjeno');

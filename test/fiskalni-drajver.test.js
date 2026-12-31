@@ -124,19 +124,43 @@ test('DRAJVER.11 testVeze — GET / → ok true', async () => {
 });
 
 // MAL-04 — nove komande drajvera.
-test('DRAJVER.12 duplikatRacuna → POST /stampatiduplikatracuna s <BrojRacuna>', async () => {
-    next = { body: ODG.ok };
-    await drajver.duplikatRacuna(77, 'fiskalni');
-    assert.equal(zadnji.path, '/stampatiduplikatracuna');
-    assert.match(zadnji.body, /<BrojRacuna>77<\/BrojRacuna>/);
+test('DRAJVER.12 duplikatRacuna → uređaj ponavlja samo zadnji račun (uputstvo §7.8)', async () => {
+    next = { body: ODG.osnovne };   // last_BF 41
+    const r = await drajver.duplikatRacuna(41, 'fiskalni');
+    assert.equal(zadnji.path, '/stampatiduplikatpresjekastanja');
+    assert.match(zadnji.body, /<VrstaZahtjeva>6<\/VrstaZahtjeva>/);
+    assert.equal(r.uspjeh, true);
 });
 
-test('DRAJVER.13 periodicniIzvjestaj → POST /stampatiperiodicniizvjestaj s DatumOd/DatumDo', async () => {
-    next = { body: ODG.praznZ };
-    await drajver.periodicniIzvjestaj('01.09.2026', '16.09.2026');
-    assert.equal(zadnji.path, '/stampatiperiodicniizvjestaj');
-    assert.match(zadnji.body, /<DatumOd>01\.09\.2026<\/DatumOd>/);
-    assert.match(zadnji.body, /<DatumDo>16\.09\.2026<\/DatumDo>/);
+test('DRAJVER.12b duplikat starijeg računa se ne štampa — poruka kaže koji je zadnji', async () => {
+    next = { body: ODG.osnovne };
+    const r = await drajver.duplikatRacuna(40, 'fiskalni');
+    assert.equal(r.uspjeh, false);
+    assert.match(r.greska.poruka, /samo zadnji račun \(broj 41\)/);
+    assert.equal(zadnji.path, '/osnovneinformacije', 'na uređaj ne ide naredba za štampu');
+});
+
+test('DRAJVER.13 periodicniIzvjestaj → POST /stampatiperiodicniizvjestaj s parametrima odDatuma/doDatuma (uputstvo §7.6.3)', async () => {
+    const vrijednost = (naziv) => new RegExp(`<Parametar><Naziv>${naziv}</Naziv><Vrijednost>([^<]*)</Vrijednost></Parametar>`).exec(zadnji.body)?.[1];
+    for (const [od, doDatum] of [['2026-12-01', '2026-12-31'], ['01.12.2026', '31.12.2026'], ['1.12.2026.', '31.12.2026.']]) {   // ekran kase šalje yyyy-mm-dd
+        next = { body: ODG.praznZ };
+        await drajver.periodicniIzvjestaj(od, doDatum);
+        assert.equal(zadnji.path, '/stampatiperiodicniizvjestaj');
+        assert.match(zadnji.body, /<VrstaZahtjeva>5<\/VrstaZahtjeva><Parametri>/);
+        assert.equal(vrijednost('odDatuma'), '1.12.2026 00:00:00');
+        assert.equal(vrijednost('doDatuma'), '31.12.2026 23:59:59');
+        assert.doesNotMatch(zadnji.body, /DatumOd|DatumDo/);
+    }
+});
+
+test('DRAJVER.13b periodicniIzvjestaj bez ispravnog perioda ne ide na uređaj', async () => {
+    zadnji = null;
+    for (const [od, doDatum] of [['', '2026-12-31'], ['2026-12-01', undefined], ['2026-02-30', '2026-02-28'], ['juče', '2026-12-31']]) {
+        const r = await drajver.periodicniIzvjestaj(od, doDatum);
+        assert.equal(r.uspjeh, false);
+        assert.match(r.greska.poruka, /datum od i do/);
+    }
+    assert.equal(zadnji, null);
 });
 
 test('DRAJVER.14 provjeriRezim → uređaj bez polja režima → maloprodaja null (ne blokira)', async () => {

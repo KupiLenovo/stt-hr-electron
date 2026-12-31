@@ -21,6 +21,7 @@ const posiljka = (uid) => ({ lokalni_uid: uid, skladiste_id: 3, smjena_id: 9, ti
 
 process.env.TRING_TIMEOUT_MS = '1500';
 process.env.TRING_VEZA_MS = '400';
+process.env.TRING_TEST_MS = '500';
 const { napraviDrajver } = require('../fiskalni-drajver');
 const { ovajRacunar, opisGreskeVeze } = require('../lib/fiskalni-veza');
 const { napraviMost } = require('../lib/fiskalni-most');
@@ -311,4 +312,37 @@ test('VEZA.15 poslije zahtjeva za zatvaranje ništa novo ne ide uređaju; ako se
     assert.equal((await naplati(posiljka('gasi-2'))).ishod, 'fiskalizovan');
     assert.equal(t.broj(FISK), 2);
     await t.stop();
+});
+
+// PK-14 (proba kase 30.12.2026): prvi „Test veze" odmah po otvaranju ekrana je javio „Tring Fiscal Server nedostupan: TFS timeout", drugi je prošao.
+/** TFS koji komande obrađuje redom: dok čita uređaj, na GET / ne odgovara. `zauzet` = na uređaju stalno radi neko drugi. */
+async function zauzetTfs({ zauzet = false, citanjeMs = 250 } = {}) {
+    let cita = 0; let probe = 0;
+    const srv = http.createServer((req, res) => {
+        req.resume();
+        if (req.method === 'GET') { probe++; if (zauzet || cita) return; res.writeHead(200); res.end('TFS'); return; }
+        cita++;
+        setTimeout(() => { cita--; res.writeHead(200, { 'Content-Type': 'text/xml' }); res.end(osnovneXml({ bf: 41, ibfm: 'AL900000' })); }, citanjeMs);
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    return { drajver: napraviDrajver('tring', { adresa: () => ({ host: '127.0.0.1', port: srv.address().port }) }), probe: () => probe, stop: () => { srv.closeAllConnections(); srv.close(); } };
+}
+
+test('VEZA.16 „Test veze" dok ekran čita uređaj: sačeka čitanje i javi da veza radi (ranije „nedostupan")', async () => {
+    const t = await zauzetTfs();
+    try {
+        const citanje = t.drajver.osnovneInformacije();
+        const r = await t.drajver.testVeze();
+        assert.equal(r.ok, true, r.poruka); assert.equal(r.uredjaj.ibfm, 'AL900000'); assert.equal(t.probe(), 1);
+        assert.equal((await citanje).uspjeh, true, 'čitanje nije prekinuto');
+    } finally { t.stop(); }
+});
+
+test('VEZA.17 uređaj zauzet s drugog računara: poruka kaže da je zauzet i šta uraditi, ne da je nedostupan', async () => {
+    const t = await zauzetTfs({ zauzet: true });
+    try {
+        const r = await t.drajver.testVeze();
+        assert.equal(r.ok, false); assert.equal(r.zauzet, true);
+        assert.match(r.poruka, /pokušaj ponovo/); assert.doesNotMatch(r.poruka, /nedostupan|timeout/i);
+    } finally { t.stop(); }
 });

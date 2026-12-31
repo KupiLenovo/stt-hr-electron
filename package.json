@@ -1,6 +1,6 @@
 {
   "name": "stt-hr",
-  "version": "4.8.0-beta.6",
+  "version": "4.8.0",
   "description": "Vault aiERP — modularni poslovni sistem (ERP)",
   "main": "main.js",
   "author": "Vault aiERP",

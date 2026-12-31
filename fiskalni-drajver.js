@@ -17,6 +17,10 @@ const TFS_TIMEOUT_MS = Number(process.env.TRING_TIMEOUT_MS) || 35000;
 // 4.8.0-beta.5: rok za samu VEZU s računarom na kojem je TFS (uređaj na drugom računaru, R62). Ugašen računar ne odgovara ništa, pa je
 // kasa čekala punih 35 s prije nego kaže da uređaj nije dostupan. Rok za štampu (35 s) teče tek kad je veza uspostavljena.
 const TFS_VEZA_MS = Number(process.env.TRING_VEZA_MS) || 8000;
+// PK-14 (proba kase 30.12.2026): „Test veze" je čekao 5 s, a TFS komande obrađuje redom. Uređaj koji je upravo čitan (ekran ga čita sam čim se
+// otvori) ili na koji štampa drugi računar zato je proglašen nedostupnim, a drugi klik je prošao.
+const TFS_TEST_MS = Number(process.env.TRING_TEST_MS) || 15000;
+const ZAUZET = 'Računar s fiskalnim uređajem je dostupan, ali uređaj ne odgovara: možda upravo štampa ili ga čita drugi računar. Sačekaj nekoliko sekundi i pokušaj ponovo.';
 
 // Odgovor TFS-a: tijelo do kraja ILI greška. Kaos test (4.3.0): TFS koji pukne USRED odgovora (zaglavlje poslano, tijelo prekinuto)
 // ranije nije javljao ništa — ni 'end' ni grešku zahtjeva, a tajmer neaktivnosti umre sa soketom — pa je naplata visila zauvijek.
@@ -57,12 +61,12 @@ function zahtjev(opcije, body, timeoutMs, porukaIsteka) {
             const jeste = () => {
                 povezan = true;
                 clearTimeout(rokVeze);
-                if (!gotovo) rok = setTimeout(() => req.destroy(new Error(porukaIsteka)), timeoutMs);
+                if (!gotovo) rok = setTimeout(() => req.destroy(Object.assign(new Error(porukaIsteka), { code: 'TFS_ISTEK' })), timeoutMs);
             };
             if (s.connecting) s.once('connect', jeste); else jeste();
         });
         req.on('error', pukla);
-        req.setTimeout(timeoutMs, () => req.destroy(new Error(porukaIsteka)));
+        req.setTimeout(timeoutMs, () => req.destroy(Object.assign(new Error(porukaIsteka), { code: 'TFS_ISTEK' })));
         if (body) req.write(body);
         req.end();
     });
@@ -73,7 +77,7 @@ function postXml(adresa, putanja, xml, timeoutMs = TFS_TIMEOUT_MS) {
     return zahtjev({ host: adresa.host, port: adresa.port, path: putanja, method: 'POST', headers: { 'Content-Type': 'text/xml; charset=utf-8', 'Content-Length': body.length } },
         body, timeoutMs, 'TFS timeout (uređaj/server nedostupan)');
 }
-function getRaw(adresa, putanja, timeoutMs = 5000) {
+function getRaw(adresa, putanja, timeoutMs = TFS_TEST_MS) {
     return zahtjev({ host: adresa.host, port: adresa.port, path: putanja, method: 'GET' }, null, timeoutMs, 'TFS timeout');
 }
 
@@ -121,32 +125,45 @@ function greskaUredjaja(p) {
 
 let brojZahtjeva = Math.floor((process.hrtime.bigint ? Number(process.hrtime.bigint() % 100000n) : 1));
 
-// MAL-04 — komande koje NISU u kanonskom tring.KOMANDE (tring.js je SHA-ogledalo prema serveru, ne dira se).
-// ⚠ Tačan endpoint/oblik XML-a za duplikat potvrđuje se na Tring emulatoru (Eldinov korak) — CI ide na snimljenim odgovorima.
-const KOMANDE_MAL04 = { duplikat: '/stampatiduplikatracuna' };
+// Komanda koje NEMA u kanonskom tring.KOMANDE (tring.js je SHA-ogledalo prema serveru, ne dira se).
+const KOMANDA_DUPLIKAT = '/stampatiduplikatpresjekastanja';   // uputstvo §7.8 (VrstaZahtjeva 6) — uređaj ponavlja samo ZADNJI dokument
 const HEADER = tring.buildPrazno();   // '<?xml version="1.0" encoding="utf-8"?>' (bez kopije logike iz tring.js)
-const sanBroj = (v) => String(v == null ? '' : v).replace(/[^0-9]/g, '') || '0';
-const sanDatum = (v) => String(v == null ? '' : v).replace(/[^0-9.\-]/g, '').slice(0, 10);   // dd.mm.yyyy ili yyyy-mm-dd
+const sanBroj = (v) => String(v == null ? '' : v).replace(/[^0-9]/g, '').replace(/^0+(?=\d)/, '');
+const nijePoslano = (poruka) => ({ uspjeh: false, raw: '', odgovori: {}, greska: { kod: null, ime: null, poruka } });
 
-// Duplikat (kopija) fiskalnog/reklamiranog računa po BrojRacuna — reprint, ne kreira novi fiskalni zapis.
-function buildDuplikatXml(broj, tip) {
-    const vrsta = tip === 'reklamirani' ? 2 : 0;   // isti razdvoj kao original (VrstaZahtjeva)
-    return `${HEADER}\n<Zahtjev><BrojZahtjeva>${++brojZahtjeva}</BrojZahtjeva><VrstaZahtjeva>${vrsta}</VrstaZahtjeva><Kopija>1</Kopija><BrojRacuna>${sanBroj(broj)}</BrojRacuna></Zahtjev>`;
+// Datum za uređaj kako ga traži uputstvo (§7.6.3): „1.1.2011 14:59:58". Ulaz je yyyy-mm-dd (ekran kase) ili dd.mm.yyyy; ostalo je greška.
+function datumUredjaja(v, sat) {
+    const s = String(v == null ? '' : v).trim();
+    const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+    const nas = /^(\d{1,2})\.(\d{1,2})\.(\d{4})\.?$/.exec(s);
+    const [g, m, d] = iso ? [iso[1], iso[2], iso[3]].map(Number) : nas ? [nas[3], nas[2], nas[1]].map(Number) : [0, 0, 0];
+    const dan = new Date(Date.UTC(g, m - 1, d));
+    if (!g || dan.getUTCMonth() !== m - 1 || dan.getUTCDate() !== d) return null;
+    return `${d}.${m}.${g} ${sat}`;
 }
-// Periodični izvještaj od–do (postojeći endpoint tring.KOMANDE.periodicni + raspon datuma).
+
+// Periodični izvještaj od–do (uputstvo §7.6.3): datumi idu kao Parametri „odDatuma" i „doDatuma" s vremenom, cijeli prvi i cijeli zadnji dan.
+// Do 4.8.0 su išli kao <DatumOd>/<DatumDo>, kojih u uputstvu uređaja nema.
 function buildPeriodicniXml(od, doDatum) {
-    return `${HEADER}\n<Zahtjev><BrojZahtjeva>${++brojZahtjeva}</BrojZahtjeva><VrstaZahtjeva>5</VrstaZahtjeva><DatumOd>${sanDatum(od)}</DatumOd><DatumDo>${sanDatum(doDatum)}</DatumDo></Zahtjev>`;
+    const par = (naziv, v) => `<Parametar><Naziv>${naziv}</Naziv><Vrijednost>${v}</Vrijednost></Parametar>`;
+    return `${HEADER}\n<Zahtjev><BrojZahtjeva>${++brojZahtjeva}</BrojZahtjeva><VrstaZahtjeva>5</VrstaZahtjeva>`
+        + `<Parametri>${par('odDatuma', od)}${par('doDatuma', doDatum)}</Parametri></Zahtjev>`;
 }
 
 class TringDrajver {
     // opcije.adresa: () => ({ host, port }) — čita se pri SVAKOM zahtjevu (promjena postavki važi odmah, bez restarta)
-    constructor(opcije = {}) { this._adresaFn = typeof opcije.adresa === 'function' ? opcije.adresa : ZADANA_ADRESA; }
+    constructor(opcije = {}) { this._adresaFn = typeof opcije.adresa === 'function' ? opcije.adresa : ZADANA_ADRESA; this._uToku = new Set(); }
     get tip() { return 'tring'; }
     _adresa() { const a = this._adresaFn() || {}; return { host: a.host, port: Number(a.port) }; }
     /** Uređaj je na drugom računaru: na njega štampaju i drugi, a ovaj računar o njihovim računima ne zna ništa (fiskalni-most oporavak). */
     dijeljen() { return !ovajRacunar(this._adresa().host); }
     // izvrši komandu: pošalji XML, parsiraj odgovor; veza pukla → offline signal
-    async _posalji(putanja, xml, timeoutMs) {
+    _posalji(putanja, xml, timeoutMs) {
+        const p = this._komanda(putanja, xml, timeoutMs);   // nikad ne odbija (greška je u rezultatu)
+        this._uToku.add(p);
+        return p.finally(() => this._uToku.delete(p));
+    }
+    async _komanda(putanja, xml, timeoutMs) {
         try { const { raw } = await postXml(this._adresa(), putanja, xml, timeoutMs); return this._rez(tring.parseKasaOdgovor(raw), false); }
         catch (e) { return { uspjeh: false, status: 'offline_queue', greska: { poruka: e.message }, raw: '', veza_pukla: true, ...(e.nije_poslano ? { nije_poslano: true } : {}) }; }
     }
@@ -155,10 +172,15 @@ class TringDrajver {
     }
     // Test veze: TFS odgovara na GET / → ok. R62: pa pročitaj OsnovneInformacije (bez štampe) → uredjaj { serijski_broj?, ibfm?,
     // sat_uredjaja?, model? } za registar opreme kase u aiERP-u. Uređaj koji ne odgovori na čitanje → ok bez uredjaj.
+    // PK-14: komanda ovog računara koja je u toku se prvo sačeka (ima svoj rok), pa se test ne takmiči s njom.
     async testVeze() {
         let status;
+        await Promise.all([...this._uToku]);
         try { ({ status } = await getRaw(this._adresa(), '/')); }
-        catch (e) { return { ok: false, poruka: e.nije_poslano ? velikoSlovo(e.message) : 'Tring Fiscal Server nedostupan: ' + e.message }; }
+        catch (e) {
+            if (e.code === 'TFS_ISTEK' && !e.nije_poslano) return { ok: false, zauzet: true, poruka: ZAUZET };
+            return { ok: false, poruka: e.nije_poslano ? velikoSlovo(e.message) : 'Tring Fiscal Server nedostupan: ' + e.message };
+        }
         const ok = status >= 200 && status < 500;
         const rez = { ok, poruka: `TFS odgovorio (HTTP ${status})` };
         if (!ok) return rez;
@@ -176,9 +198,23 @@ class TringDrajver {
     async presjekStanja() { return this._posalji(tring.KOMANDE.presjek, tring.buildZahtjev(++brojZahtjeva, 3)); }
     async dnevniIzvjestaj() { return this._posalji(tring.KOMANDE.dnevni, tring.buildZahtjev(++brojZahtjeva, 4)); }
     async osnovneInformacije() { return this._posalji(tring.KOMANDE.osnovne, tring.buildPrazno()); }
-    // MAL-04: duplikat po BrojRacuna (fiskalni/reklamirani), periodični od–do, provjera režima rada.
-    async duplikatRacuna(broj, tip = 'fiskalni') { return this._posalji(KOMANDE_MAL04.duplikat, buildDuplikatXml(broj, tip)); }
-    async periodicniIzvjestaj(od, doDatum) { return this._posalji(tring.KOMANDE.periodicni, buildPeriodicniXml(od, doDatum)); }
+    // Duplikat: uređaj ponavlja samo zadnji dokument (§7.8), broj računa se u naredbi ne može zadati. Zato se prvo pročita zadnji broj —
+    // za stariji račun se ništa ne štampa (izašla bi kopija drugog računa), a kasa nudi PDF kopiju.
+    async duplikatRacuna(broj, tip = 'fiskalni') {
+        const oi = await this.osnovneInformacije();
+        if (!oi || !oi.uspjeh) return oi;
+        const zadnji = sanBroj(tip === 'reklamirani' ? oi.odgovori.last_RF : oi.odgovori.last_BF);
+        if (!zadnji || zadnji !== sanBroj(broj)) return nijePoslano(`Uređaj može ponoviti samo zadnji račun${zadnji ? ` (broj ${zadnji})` : ''}.`);
+        return this._posalji(KOMANDA_DUPLIKAT, tring.buildZahtjev(++brojZahtjeva, 6));
+    }
+    // Periodični izvještaj od–do i provjera režima rada (MAL-04).
+    async periodicniIzvjestaj(od, doDatum) {
+        const a = datumUredjaja(od, '00:00:00');
+        const b = datumUredjaja(doDatum, '23:59:59');
+        // neispravan period ne ide na uređaj — bez datuma bi izvještaj bio za pogrešan period
+        if (!a || !b) return nijePoslano('Upiši datum od i do za periodični izvještaj.');
+        return this._posalji(tring.KOMANDE.periodicni, buildPeriodicniXml(a, b));
+    }
     // Režim rada uređaja mora biti Maloprodaja pri otvaranju kase. Uređaj koji ne vraća polje → maloprodaja=null (ne blokiraj).
     async provjeriRezim() {
         const r = await this._posalji(tring.KOMANDE.osnovne, tring.buildPrazno());
