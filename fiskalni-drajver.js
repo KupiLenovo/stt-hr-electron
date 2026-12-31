@@ -130,16 +130,28 @@ let brojZahtjeva = Math.floor((process.hrtime.bigint ? Number(process.hrtime.big
 const KOMANDE_MAL04 = { duplikat: '/stampatiduplikatracuna' };
 const HEADER = tring.buildPrazno();   // '<?xml version="1.0" encoding="utf-8"?>' (bez kopije logike iz tring.js)
 const sanBroj = (v) => String(v == null ? '' : v).replace(/[^0-9]/g, '') || '0';
-const sanDatum = (v) => String(v == null ? '' : v).replace(/[^0-9.\-]/g, '').slice(0, 10);   // dd.mm.yyyy ili yyyy-mm-dd
+// Datum za uređaj kako ga traži uputstvo (§7.6.3): „1.1.2011 14:59:58". Ulaz je yyyy-mm-dd (ekran kase) ili dd.mm.yyyy; ostalo je greška.
+function datumUredjaja(v, sat) {
+    const s = String(v == null ? '' : v).trim();
+    const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+    const nas = /^(\d{1,2})\.(\d{1,2})\.(\d{4})\.?$/.exec(s);
+    const [g, m, d] = iso ? [iso[1], iso[2], iso[3]].map(Number) : nas ? [nas[3], nas[2], nas[1]].map(Number) : [0, 0, 0];
+    const dan = new Date(Date.UTC(g, m - 1, d));
+    if (!g || dan.getUTCMonth() !== m - 1 || dan.getUTCDate() !== d) return null;
+    return `${d}.${m}.${g} ${sat}`;
+}
 
 // Duplikat (kopija) fiskalnog/reklamiranog računa po BrojRacuna — reprint, ne kreira novi fiskalni zapis.
 function buildDuplikatXml(broj, tip) {
     const vrsta = tip === 'reklamirani' ? 2 : 0;   // isti razdvoj kao original (VrstaZahtjeva)
     return `${HEADER}\n<Zahtjev><BrojZahtjeva>${++brojZahtjeva}</BrojZahtjeva><VrstaZahtjeva>${vrsta}</VrstaZahtjeva><Kopija>1</Kopija><BrojRacuna>${sanBroj(broj)}</BrojRacuna></Zahtjev>`;
 }
-// Periodični izvještaj od–do (postojeći endpoint tring.KOMANDE.periodicni + raspon datuma).
+// Periodični izvještaj od–do (uputstvo §7.6.3): datumi idu kao Parametri „odDatuma" i „doDatuma" s vremenom, cijeli prvi i cijeli zadnji dan.
+// Do 4.8.0 su išli kao <DatumOd>/<DatumDo>, kojih u uputstvu uređaja nema.
 function buildPeriodicniXml(od, doDatum) {
-    return `${HEADER}\n<Zahtjev><BrojZahtjeva>${++brojZahtjeva}</BrojZahtjeva><VrstaZahtjeva>5</VrstaZahtjeva><DatumOd>${sanDatum(od)}</DatumOd><DatumDo>${sanDatum(doDatum)}</DatumDo></Zahtjev>`;
+    const par = (naziv, v) => `<Parametar><Naziv>${naziv}</Naziv><Vrijednost>${v}</Vrijednost></Parametar>`;
+    return `${HEADER}\n<Zahtjev><BrojZahtjeva>${++brojZahtjeva}</BrojZahtjeva><VrstaZahtjeva>5</VrstaZahtjeva>`
+        + `<Parametri>${par('odDatuma', od)}${par('doDatuma', doDatum)}</Parametri></Zahtjev>`;
 }
 
 class TringDrajver {
@@ -192,7 +204,13 @@ class TringDrajver {
     async osnovneInformacije() { return this._posalji(tring.KOMANDE.osnovne, tring.buildPrazno()); }
     // MAL-04: duplikat po BrojRacuna (fiskalni/reklamirani), periodični od–do, provjera režima rada.
     async duplikatRacuna(broj, tip = 'fiskalni') { return this._posalji(KOMANDE_MAL04.duplikat, buildDuplikatXml(broj, tip)); }
-    async periodicniIzvjestaj(od, doDatum) { return this._posalji(tring.KOMANDE.periodicni, buildPeriodicniXml(od, doDatum)); }
+    async periodicniIzvjestaj(od, doDatum) {
+        const a = datumUredjaja(od, '00:00:00');
+        const b = datumUredjaja(doDatum, '23:59:59');
+        // neispravan period ne ide na uređaj — bez datuma bi izvještaj bio za pogrešan period
+        if (!a || !b) return { uspjeh: false, raw: '', odgovori: {}, greska: { kod: null, ime: 'PERIOD', poruka: 'Upiši datum od i do za periodični izvještaj.' } };
+        return this._posalji(tring.KOMANDE.periodicni, buildPeriodicniXml(a, b));
+    }
     // Režim rada uređaja mora biti Maloprodaja pri otvaranju kase. Uređaj koji ne vraća polje → maloprodaja=null (ne blokiraj).
     async provjeriRezim() {
         const r = await this._posalji(tring.KOMANDE.osnovne, tring.buildPrazno());
